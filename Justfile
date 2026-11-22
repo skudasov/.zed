@@ -246,13 +246,15 @@ herdr-app:
     cp -R herdr-app/mods/ "$home/mods/"
     # gomap's Go helper: the mod runs this binary on the focused folder.
     (cd herdr-app/mods/gomap/helper && go build -o "$home/mods/gomap/gomap" .)
+    (cd herdr-app/mods/goflow/helper && go build -o "$home/mods/goflow/goflow" .)
     cp herdr-app/themes/*.json "$home/themes/"
     cp herdr-app/layouts/*.json "$home/layouts/"
     for f in keys settings; do
     	cp "$home/$f.json" "$home/$f.json.bak"
     	jq -s '.[0] * .[1]' "$home/$f.json.bak" "herdr-app/$f.json" > "$home/$f.json"
     done
-    for m in herdr-app/mods/*/; do "$app" check "$home/mods/$(basename "$m")"; done
+    # example-go-app is goflow's test app, not a mod.
+    for m in herdr-app/mods/*/; do [ -f "$m/mod.json" ] || continue; "$app" check "$home/mods/$(basename "$m")"; done
     "$app" do layout.switch '{"name":"zed"}' >/dev/null || echo "Open herdr-app, then: herdr-app do layout.switch '{\"name\":\"zed\"}'"
     echo "Installed herdr-app theme, layout, keys, settings and mods to $home"
 
