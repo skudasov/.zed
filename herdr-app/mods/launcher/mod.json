@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Mods", "overlay": { "kind": "dialog", "width": 180, "height": 336 } }
+{ "place": "none", "title": "Mods", "overlay": { "kind": "window", "key": "launcher", "width": 180, "height": 336 } }

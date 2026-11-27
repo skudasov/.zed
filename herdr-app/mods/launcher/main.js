@@ -1,4 +1,5 @@
-// Our mods in one list (keys.json: "cmd-e": "mod.open:launcher"). j/k move, enter opens.
+// Our mods in one list (keys.json: "cmd-e": "mod.open:launcher"). j/k move, enter opens, esc closes.
+// A window overlay, not a dialog: dialogs dim the Herdr window, which the overlay masks can't follow.
 // Shipped mods look the same in mod.json, so ours are listed here: add a line per new mod.
 
 import { View, div } from "gpui-kit";
@@ -63,6 +64,7 @@ export default class Launcher extends View {
         if (filterKey(this, e, ["j", "k"]));
         else if (k === "j" || k === "down") this.at = Math.min(this.at + 1, list.length - 1);
         else if (k === "k" || k === "up") this.at = Math.max(this.at - 1, 0);
+        else if (k === "escape") closeOverlay(props().overlay); // a window overlay sends esc to the mod
         else if (k === "enter" && list[this.at]) {
           closeOverlay(props().overlay);
           run("mod.open", { name: list[this.at][0] });
