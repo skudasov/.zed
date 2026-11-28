@@ -1,10 +1,7 @@
 .tmp*
-prompts/
-embeddings/
-conversations/
-secrets/
-zig-examples
+/prompts/
 .pi/extensions/node_modules/
 node_modules/
 diagram.d2
 diagram.svg
+overlay/overlay

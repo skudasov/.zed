@@ -3,7 +3,33 @@ default:
     @just --list
 
 # Everything (except tuicr), configs before the recipes that build on them.
-install: shell-env fonts hammerspoon harlequin lazydocker gh-stack k9s flux9s sofka ocr semgrep semgrep-rules configs atuin herdr-app nvim skills ponytail claude-quiet chrome-theme
+install: shell-env fonts hammerspoon harlequin lazydocker gh-stack k9s flux9s sofka ocr semgrep semgrep-rules configs atuin herdr-app nvim skills ponytail claude-quiet chrome-theme overlay
+
+# overlay/main.swift: masks window chrome (Herdr's tab bar and Claude's status rows, Zed's
+# title/status bars, Chrome's toolbar) with flat strips; Cmd+` toggles. Built on this machine
+# into ~/.local/bin/window-overlay and kept running by a LaunchAgent (starts at login,
+# restarts if it dies). Re-running rebuilds and restarts it.
+[doc("Window chrome overlay: build, install, run at login")]
+overlay:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p ~/.local/bin ~/Library/LaunchAgents
+    swiftc -O overlay/main.swift -o ~/.local/bin/window-overlay
+    plist=~/Library/LaunchAgents/local.window-overlay.plist
+    cat > "$plist" <<PLIST
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0"><dict>
+      <key>Label</key><string>local.window-overlay</string>
+      <key>ProgramArguments</key><array><string>$HOME/.local/bin/window-overlay</string></array>
+      <key>RunAtLoad</key><true/>
+      <key>KeepAlive</key><true/>
+    </dict></plist>
+    PLIST
+    pkill -f "overlay/overlay" 2>/dev/null || true # a copy started by hand from the repo
+    launchctl bootout gui/$(id -u)/local.window-overlay 2>/dev/null || true
+    launchctl bootstrap gui/$(id -u) "$plist"
+    echo "window-overlay running (LaunchAgent local.window-overlay); Cmd+\` toggles"
 
 # Hammerspoon config, reloaded in place.
 hammerspoon:
@@ -243,8 +269,7 @@ herdr-app:
     fi
     app=~/Applications/Herdr.app/Contents/MacOS/Herdr
     mkdir -p "$home/mods" "$home/themes" "$home/layouts"
-    # example-go-app is a test app (its own git repo), not a mod.
-    rsync -a --exclude example-go-app herdr-app/mods/ "$home/mods/"
+    rsync -a herdr-app/mods/ "$home/mods/"
     # gomap's Go helper: the mod runs this binary on the focused folder.
     (cd herdr-app/mods/gomap/helper && go build -o "$home/mods/gomap/gomap" .)
     cp herdr-app/themes/*.json "$home/themes/"
