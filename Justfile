@@ -3,7 +3,7 @@ default:
     @just --list
 
 # Everything (except tuicr), configs before the recipes that build on them.
-install: shell-env fonts hammerspoon harlequin lazydocker gh-stack k9s flux9s sofka ocr semgrep semgrep-rules configs atuin herdr-app lazyvim skills ponytail claude-quiet chrome-theme
+install: shell-env fonts hammerspoon harlequin lazydocker gh-stack k9s flux9s sofka ocr semgrep semgrep-rules configs atuin herdr-app lazyvim nvim-prompt skills ponytail claude-quiet chrome-theme
 
 # Hammerspoon config, reloaded in place.
 hammerspoon:
@@ -197,6 +197,17 @@ lazyvim:
     # Plugins are fetched on first start otherwise.
     nvim --headless "+Lazy! sync" +qa 2>&1 | tail -3 || true
     echo "LazyVim ready"
+
+# Minimal nvim for Claude Code prompts (Ctrl+G): terminal background, no line numbers,
+# no status/command line. Its own NVIM_APPNAME, so LazyVim and EDITOR=nvim stay as they are
+# for everything else; only claude, through the alias, starts nvim with it.
+# Copied (never symlinked); the alias is appended to ~/.zshrc only if missing.
+[doc("Minimal nvim for Claude prompts (Ctrl+G)")]
+nvim-prompt:
+    mkdir -p ~/.config/nvim-prompt
+    cp nvim-prompt/init.lua ~/.config/nvim-prompt/init.lua
+    grep -qxF "alias claude='NVIM_APPNAME=nvim-prompt claude'" ~/.zshrc 2>/dev/null || printf "\n# Ctrl+G in claude opens the minimal prompt nvim (~/.config/nvim-prompt).\nalias claude='NVIM_APPNAME=nvim-prompt claude'\n" >> ~/.zshrc
+    @echo "Installed ~/.config/nvim-prompt/init.lua; new shells get the claude alias"
 
 # Flux CD TUI in the style of k9s.
 flux9s:
