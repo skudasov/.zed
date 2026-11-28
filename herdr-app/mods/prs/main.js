@@ -8,6 +8,11 @@ import { h_flex, v_flex } from "gpui-base";
 import { exec, theme, props, closeOverlay } from "herdr";
 import { startReview, reviewKey, reviewView } from "./review.js";
 
+// Fit the strip overlay/main.swift leaves visible: below the 38px tab bar, above the
+// bottom 156px (Claude's status rows, prompt, footer). Presses on the margins don't drag it.
+const margin = (h) => div().h(h).flex_none().on_mouse_down("left", (_e, cx) => cx.stop_propagation());
+const fit = (panel) => v_flex().size_full().child(margin(38)).child(panel).child(margin(156));
+
 // Typing filters the list (shown in the header). Enter stops typing and opens the
 // selected item, esc clears the filter. `own`: the list's keys, they don't start typing.
 // True when the key was taken. Copied in launcher, snippets, prs and tab-jump (mods can't share files).
@@ -179,10 +184,16 @@ export default class Prs extends View {
       }
     }
     const start = Math.max(0, Math.min(selRow - 8, rows.length - SHOWN));
-    return v_flex()
+    const panel = v_flex()
       .id("prs")
       .track_focus(this.handle)
-      .size_full()
+      .w(800)
+      .h_full()
+      .rounded(10)
+      .border_1()
+      .border_color(t.border)
+      .overflow_hidden()
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .p(16)
       .gap(2)
       .bg(t.popover)
@@ -229,5 +240,7 @@ export default class Prs extends View {
       .when(!this.review && Boolean(this.q), (el) => el.child(div().text_color(t.muted).child(`${this.q}${this.typing ? "▏" : ""}`)))
       .when(Boolean(this.review), (el) => el.child(reviewView(this.review, t)))
       .when(!this.review, (el) => el.children(rows.slice(start, start + SHOWN)));
+    // A full-app window (mod.json), 800px wide in the middle of the visible strip.
+    return fit(h_flex().flex_1().min_h(0).justify_center().child(panel));
   }
 }

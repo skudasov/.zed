@@ -12,6 +12,11 @@ import {
   closeOverlay,
 } from "herdr";
 
+// Fit the strip overlay/main.swift leaves visible: below the 38px tab bar, above the
+// bottom 156px (Claude's status rows, prompt, footer). Presses on the margins don't drag it.
+const margin = (h) => div().h(h).flex_none().on_mouse_down("left", (_e, cx) => cx.stop_propagation());
+const fit = (panel) => v_flex().size_full().child(margin(38)).child(panel).child(margin(156));
+
 const ROW = 28;
 const STEP = { j: 1, down: 1, k: -1, up: -1 };
 // Bulb color per change kind (the helper's Row.Change).
@@ -425,7 +430,9 @@ export default class GoMap extends View {
     const shown = this.rows.slice(this.top, this.top + this.fits() + 1);
     const panel = v_flex()
       .id("gomap")
-      .size_full()
+      .w_full()
+      .flex_1()
+      .min_h(0)
       .rounded(10)
       .border_1()
       .border_color(t.border)
@@ -470,7 +477,7 @@ export default class GoMap extends View {
             ),
           ),
       );
-    // A sized window (mod.json): no dim, no click-outside close.
-    return panel;
+    // A full-app window (mod.json): mod.json can't size it "window minus the bands".
+    return fit(panel);
   }
 }
