@@ -15,15 +15,26 @@ struct Mask {
     let app: String
     let color: NSColor
     let bands: [Band]
+    // Terminal row grid (pt): bottom bands are measured from the last full row, not the window edge,
+    // since the leftover strip below it changes with window height (16" vs 14" screen).
+    var grid: (top: CGFloat, row: CGFloat)? = nil
 }
+
+// Empty strip between the last full terminal row and the window's bottom edge.
+func gridPad(_ g: (top: CGFloat, row: CGFloat)?, windowHeight h: CGFloat) -> CGFloat {
+    g.map { (h - $0.top).truncatingRemainder(dividingBy: $0.row) } ?? 0
+}
+assert(gridPad((51, 20), windowHeight: 1085) == 14) // 16" MacBook, measured from a screenshot
+
 
 let masks = [
     Mask(app: "Herdr", color: NSColor(srgbRed: 0x30 / 255, green: 0x31 / 255, blue: 0x35 / 255, alpha: 1), bands: [
         Band(edge: .top, offset: 0, height: 38),      // title/tab bar
-        Band(edge: .bottom, offset: 104, height: 52), // Claude status rows + the separator above the prompt (not the spinner line, it scrolls)
-        Band(edge: .bottom, offset: 67, height: 37, width: 24), // the prompt's ❯ (typed text starts at 28pt)
-        Band(edge: .bottom, offset: 0, height: 67),   // separator below the prompt + footer (mode line)
-    ]),
+        // Bottom bands: pt above the last terminal row (rows are 20pt: footer, separator, prompt, separator, blank, status, spinner).
+        Band(edge: .bottom, offset: 62, height: 57),  // Claude status row + the separator above the prompt (not the spinner line, it scrolls)
+        Band(edge: .bottom, offset: 36, height: 26, width: 24), // the prompt's ❯ (typed text starts at 28pt)
+        Band(edge: .bottom, offset: 0, height: 36),   // separator below the prompt + footer (mode line); grows down to the window edge
+    ], grid: (top: 51, row: 20)), // JetBrains Mono 15pt
     Mask(app: "Zed", color: NSColor(srgbRed: 0x30 / 255, green: 0x31 / 255, blue: 0x35 / 255, alpha: 1), bands: [
         Band(edge: .top, offset: 0, height: 35),      // title bar
         Band(edge: .bottom, offset: 0, height: 28),   // status bar
@@ -37,11 +48,17 @@ let masks = [
 // macOS window corner radius (continuous curve), fitted pixel-by-pixel against Zed, Herdr and Chrome screenshots
 let cornerRadius: CGFloat = 12
 let sideMargin: CGFloat = 2 // pt left/right, keeps the target window border visible
-func bandRect(_ b: Band, in w: CGRect) -> CGRect {
-    let y = b.edge == .top ? w.minY + b.offset : w.maxY - b.offset - b.height
-    return CGRect(x: w.minX + sideMargin, y: y, width: (b.width ?? w.width - sideMargin) - sideMargin, height: b.height)
+func bandRect(_ b: Band, in w: CGRect, pad: CGFloat = 0) -> CGRect {
+    // bottom bands sit pad higher; one touching the grid bottom also covers the pad strip below it
+    let shift = b.edge == .top ? 0 : pad
+    let lo = b.edge == .bottom && b.offset == 0 ? 0 : b.offset + shift
+    let hi = b.offset + b.height + shift
+    let y = b.edge == .top ? w.minY + lo : w.maxY - hi
+    return CGRect(x: w.minX + sideMargin, y: y, width: (b.width ?? w.width - sideMargin) - sideMargin, height: hi - lo)
 }
 assert(bandRect(Band(edge: .bottom, offset: 0, height: 64), in: CGRect(x: 0, y: 32, width: 1512, height: 950)) == CGRect(x: 2, y: 918, width: 1508, height: 64))
+assert(bandRect(Band(edge: .bottom, offset: 0, height: 36), in: CGRect(x: 0, y: 32, width: 1728, height: 1085), pad: 14) == CGRect(x: 2, y: 1067, width: 1724, height: 50))
+assert(bandRect(Band(edge: .bottom, offset: 36, height: 26), in: CGRect(x: 0, y: 32, width: 1728, height: 1085), pad: 14) == CGRect(x: 2, y: 1039, width: 1724, height: 26))
 
 // Frontmost on-screen normal window of an app: CG bounds + window number.
 // Size check skips the app's small helper windows that are also layer 0 (Chrome's hover cards,
@@ -71,7 +88,9 @@ func makePanel(_ m: Mask) -> NSWindow {
     v.layer!.addSublayer(fill)
     p.ignoresMouseEvents = true
     p.hasShadow = false
-    p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    // Not .canJoinAllSpaces: a panel lives on the Space it was shown on and slides with it when you
+    // switch Spaces, instead of being hidden and re-shown a tick late (the flicker).
+    p.collectionBehavior = [.fullScreenAuxiliary]
     return p
 }
 
@@ -85,9 +104,13 @@ func refresh() {
     let primaryH = NSScreen.screens[0].frame.height
     let front = NSWorkspace.shared.frontmostApplication?.localizedName
     for (m, ps) in zip(masks, panels) {
-        guard enabled, let (w, id) = targetWindow(of: m.app) else { ps.forEach { $0.orderOut(nil) }; continue }
+        guard enabled else { ps.forEach { $0.orderOut(nil) }; continue }
+        // Window not on this Space (hidden, minimized, closed): hide only masks shown here; ones parked
+        // on the window's own Space stay there, so they are already in place when you switch back.
+        guard let (w, id) = targetWindow(of: m.app) else { ps.filter(\.isOnActiveSpace).forEach { $0.orderOut(nil) }; continue }
         for (b, p) in zip(m.bands, ps) {
-            let r = bandRect(b, in: w)
+            if !p.isOnActiveSpace { p.orderOut(nil) } // window moved to this Space: re-showing it below moves the mask here
+            let r = bandRect(b, in: w, pad: gridPad(m.grid, windowHeight: w.height))
             p.setFrame(NSRect(x: r.minX, y: primaryH - r.maxY, width: r.width, height: r.height), display: false)
             CATransaction.begin(); CATransaction.setDisableActions(true)
             // window rect in panel-local y-up coords
