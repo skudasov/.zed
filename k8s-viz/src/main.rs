@@ -1,26 +1,74 @@
 use gpui::{
-    App, Application, Bounds, Context, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render, SharedString, TextRun, Window, WindowOptions,
-    canvas, div, font, point, prelude::*, px, quad, rgb, size,
+    App, Application, Bounds, Context, FocusHandle, Hsla, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render, SharedString,
+    TextRun, Window, WindowOptions, canvas, div, font, point, prelude::*, px, quad, rgb, size,
 };
+use k8s_viz::player::Player;
+use k8s_viz::record::now_ms;
 use k8s_viz::{Msg, POD_SIZE, Pt, Scene, State};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::mpsc;
+use std::time::Instant;
 
 struct Viz {
     rx: mpsc::Receiver<Msg>,
     state: State,
+    player: Player,
+    last_frame: Instant,
     /// app being dragged and where it was grabbed, relative to the box center
     drag: Option<(String, Pt)>,
-    /// canvas origin from the last paint, to turn window coords into scene coords
-    origin: Rc<Cell<Point<Pixels>>>,
+    /// dragging the timeline knob
+    scrub: bool,
+    /// graph and timeline bounds from the last paint, to turn window coords into their coords
+    graph: Rc<Cell<Bounds<Pixels>>>,
+    timeline: Rc<Cell<Bounds<Pixels>>>,
+    focus: FocusHandle,
 }
 
 impl Viz {
     fn at(&self, p: Point<Pixels>) -> Pt {
-        let o = self.origin.get();
+        let o = self.graph.get().origin;
         [f32::from(p.x - o.x), f32::from(p.y - o.y)]
     }
+
+    fn scrub_to(&mut self, p: Point<Pixels>) {
+        let b = self.timeline.get();
+        self.player
+            .seek_frac(f32::from(p.x - b.origin.x) / f32::from(b.size.width).max(1.0));
+    }
+
+    fn step(&mut self, ms: f64) {
+        self.player.seek(self.player.cursor + ms);
+    }
+
+    /// j/k: stop and step 1s back/forward; space play/stop, end = live
+    fn key(&mut self, ev: &KeyDownEvent) {
+        match ev.keystroke.key.as_str() {
+            "j" => self.step(-1000.0),
+            "k" => self.step(1000.0),
+            "space" => self.player.toggle(),
+            "end" => self.player.go_live(),
+            _ => {}
+        }
+    }
+}
+
+/// Herdr's "zed" theme (herdr-app/themes/zed.json), so the window sits beside Herdr as one app.
+mod herdr {
+    pub const CANVAS: u32 = 0x303135;
+    pub const SURFACE: u32 = 0x2e3032;
+    pub const RAISED: u32 = 0x434748;
+    pub const HOVER: u32 = 0x464949;
+    pub const SELECTED: u32 = 0x3c464d;
+    pub const BORDER: u32 = 0x3a4349;
+    pub const FOREGROUND: u32 = 0xfff9ec;
+    pub const DIM: u32 = 0x6f757f;
+    pub const ACCENT: u32 = 0xffe9d1;
+    pub const RED: u32 = 0xcb5e65;
+    pub const YELLOW: u32 = 0xf4c37b;
+    pub const BLUE: u32 = 0x82a9ca;
+    pub const FONT: &str = "JetBrains Mono";
 }
 
 fn color(hex: u32, alpha: f32) -> Hsla {
@@ -29,8 +77,20 @@ fn color(hex: u32, alpha: f32) -> Hsla {
     c.into()
 }
 
-fn line(path: &[Pt], o: Point<Pixels>, c: Hsla, window: &mut Window) {
-    let mut b = PathBuilder::stroke(px(2.));
+/// `HH:MM:SS.mmm` UTC
+fn clock(ms: u64) -> String {
+    let s = ms / 1000 % 86400;
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        s / 3600,
+        s / 60 % 60,
+        s % 60,
+        ms % 1000
+    )
+}
+
+fn line(path: &[Pt], o: Point<Pixels>, c: Hsla, w: f32, window: &mut Window) {
+    let mut b = PathBuilder::stroke(px(w));
     b.move_to(o + point(px(path[0][0]), px(path[0][1])));
     for p in &path[1..] {
         b.line_to(o + point(px(p[0]), px(p[1])));
@@ -41,9 +101,28 @@ fn line(path: &[Pt], o: Point<Pixels>, c: Hsla, window: &mut Window) {
 }
 
 /// Centered horizontally on `at`; `below` means `at` is the text's top, else its bottom.
-fn text(s: &str, at: Pt, below: bool, size: f32, c: Hsla, o: Point<Pixels>, window: &mut Window, cx: &mut App) {
-    let run = TextRun { len: s.len(), font: font("Menlo"), color: c, background_color: None, underline: None, strikethrough: None };
-    let shaped = window.text_system().shape_line(SharedString::from(s.to_string()), px(size), &[run], None);
+fn text(
+    s: &str,
+    at: Pt,
+    below: bool,
+    size: f32,
+    c: Hsla,
+    o: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let run = TextRun {
+        len: s.len(),
+        font: font(herdr::FONT),
+        color: c,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped =
+        window
+            .text_system()
+            .shape_line(SharedString::from(s.to_string()), px(size), &[run], None);
     let h = size * 1.3;
     let y = if below { at[1] } else { at[1] - h };
     let origin = o + point(px(at[0]) - shaped.width / 2.0, px(y));
@@ -52,25 +131,114 @@ fn text(s: &str, at: Pt, below: bool, size: f32, c: Hsla, o: Point<Pixels>, wind
 
 fn paint(s: Scene, o: Point<Pixels>, window: &mut Window, cx: &mut App) {
     for (a, b, active) in s.arrows {
-        let c = if active { color(0xffff00, 1.0) } else { color(0x888888, 1.0) };
-        line(&[a, b], o, c, window);
+        let c = if active {
+            color(herdr::YELLOW, 1.0)
+        } else {
+            color(herdr::DIM, 1.0)
+        };
+        line(&[a, b], o, c, 2.0, window);
         // arrowhead: two short strokes back from the tip, ±0.5 rad
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let ang = dy.atan2(dx);
+        let ang = (b[1] - a[1]).atan2(b[0] - a[0]);
         for side in [-0.5f32, 0.5] {
             let t = ang + std::f32::consts::PI + side;
-            line(&[b, [b[0] + 12.0 * t.cos(), b[1] + 12.0 * t.sin()]], o, c, window);
+            line(
+                &[b, [b[0] + 12.0 * t.cos(), b[1] + 12.0 * t.sin()]],
+                o,
+                c,
+                2.0,
+                window,
+            );
         }
     }
     for (c, name) in &s.boxes {
         let origin = o + point(px(c[0] - POD_SIZE[0] / 2.0), px(c[1] - POD_SIZE[1] / 2.0));
-        let bounds = Bounds { origin, size: size(px(POD_SIZE[0]), px(POD_SIZE[1])) };
-        window.paint_quad(quad(bounds, px(6.), rgb(0x283c5a), px(1.5), rgb(0xadd8e6), Default::default()));
-        text(name, [c[0], c[1] + 9.0], false, 14.0, color(0xffffff, 1.0), o, window, cx);
+        let bounds = Bounds {
+            origin,
+            size: size(px(POD_SIZE[0]), px(POD_SIZE[1])),
+        };
+        window.paint_quad(quad(
+            bounds,
+            px(6.),
+            rgb(herdr::SELECTED),
+            px(1.5),
+            rgb(herdr::BLUE),
+            Default::default(),
+        ));
+        text(
+            name,
+            [c[0], c[1] + 9.0],
+            false,
+            14.0,
+            color(herdr::FOREGROUND, 1.0),
+            o,
+            window,
+            cx,
+        );
     }
     for l in &s.labels {
-        text(&l.text, l.at, l.below, 13.0, color(l.rgb, l.alpha), o, window, cx);
+        text(
+            &l.text,
+            l.at,
+            l.below,
+            13.0,
+            color(l.rgb, l.alpha),
+            o,
+            window,
+            cx,
+        );
     }
+}
+
+/// Track with a mark per event (red for errors) and a knob at `cursor`, all as 0..=1 fractions.
+fn paint_timeline(b: Bounds<Pixels>, marks: &[(f32, bool)], cursor: f32, window: &mut Window) {
+    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    let o = b.origin;
+    line(
+        &[[0.0, h / 2.0], [w, h / 2.0]],
+        o,
+        color(herdr::BORDER, 1.0),
+        2.0,
+        window,
+    );
+    for &(f, err) in marks {
+        let c = if err {
+            color(herdr::RED, 1.0)
+        } else {
+            color(herdr::YELLOW, 0.5)
+        };
+        line(&[[f * w, h * 0.25], [f * w, h * 0.75]], o, c, 1.0, window);
+    }
+    let x = cursor * w;
+    let knob = Bounds {
+        origin: o + point(px(x - 4.0), px(0.)),
+        size: size(px(8.), px(h)),
+    };
+    window.paint_quad(quad(
+        knob,
+        px(2.),
+        rgb(herdr::ACCENT),
+        px(0.),
+        rgb(herdr::ACCENT),
+        Default::default(),
+    ));
+}
+
+fn button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    cx: &mut Context<Viz>,
+    f: impl Fn(&mut Viz) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .px_2()
+        .py_0p5()
+        .rounded_sm()
+        .bg(rgb(herdr::RAISED))
+        .hover(|s| s.bg(rgb(herdr::HOVER)))
+        .cursor_pointer()
+        .child(label.into())
+        .on_click(cx.listener(move |this, _, _, _| f(this)))
 }
 
 impl Render for Viz {
@@ -78,40 +246,198 @@ impl Render for Viz {
         while let Ok(msg) = self.rx.try_recv() {
             self.state.apply(msg);
         }
-        let vp = window.viewport_size();
-        let scene = self.state.scene(f32::from(vp.width), f32::from(vp.height));
-        window.request_animation_frame(); // labels fade every frame
-        let origin = self.origin.clone();
+        let now = now_ms();
+        let span = (self.state.span().map_or(now, |s| s.0), now);
+        self.player
+            .tick(self.last_frame.elapsed().as_secs_f64() * 1000.0, span);
+        self.last_frame = Instant::now();
+        let t = self.player.now();
+
+        let g = self.graph.get().size;
+        let scene = self.state.scene(f32::from(g.width), f32::from(g.height), t);
+        let frac = |ts: u64| (ts - span.0) as f32 / (span.1 - span.0).max(1) as f32;
+        let marks: Vec<(f32, bool)> = self
+            .state
+            .event_marks()
+            .map(|(ts, e)| (frac(ts), e))
+            .collect();
+        let cursor = frac(t);
+        let log: Vec<_> = self
+            .state
+            .lines_before(t, 8)
+            .iter()
+            .map(|l| {
+                let c = if l.text.contains("ERROR") {
+                    herdr::RED
+                } else if l.matched {
+                    herdr::YELLOW
+                } else {
+                    herdr::DIM
+                };
+                div().text_color(rgb(c)).whitespace_nowrap().child(format!(
+                    "{} {:>16}  {}",
+                    clock(l.ts),
+                    l.app,
+                    l.text
+                ))
+            })
+            .collect();
+        window.request_animation_frame(); // labels fade and time moves every frame
+
+        let (graph, timeline) = (self.graph.clone(), self.timeline.clone());
+        let p = &self.player;
+        let status = if p.live {
+            "LIVE".to_string()
+        } else {
+            format!("{:+.1}s", (t as f64 - span.1 as f64) / 1000.0)
+        };
         div()
             .size_full()
-            .bg(rgb(0x0b0b0b))
+            .flex()
+            .flex_col()
+            .pt(px(32.)) // the transparent titlebar's strip
+            .bg(rgb(herdr::CANVAS))
+            .text_color(rgb(herdr::FOREGROUND))
+            .font_family(herdr::FONT)
+            .text_sm()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, _| this.key(ev)))
             .child(
-                canvas(|_, _, _| {}, move |b, _, window, cx| {
-                    origin.set(b.origin);
-                    paint(scene, b.origin, window, cx)
-                })
-                .size_full(),
+                div()
+                    .flex_1()
+                    .w_full()
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |b, _, window, cx| {
+                                graph.set(b);
+                                paint(scene, b.origin, window, cx)
+                            },
+                        )
+                        .size_full(),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                            this.drag = this.state.hit(this.at(ev.position))
+                        }),
+                    ),
             )
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, _| this.drag = this.state.hit(this.at(ev.position))))
+            .child(
+                div()
+                    .h(px(140.))
+                    .px_2()
+                    .py_1()
+                    .overflow_hidden()
+                    .text_xs()
+                    .bg(rgb(herdr::SURFACE))
+                    .border_t_1()
+                    .border_color(rgb(herdr::BORDER))
+                    .children(log),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .h(px(40.))
+                    .bg(rgb(herdr::CANVAS))
+                    .border_t_1()
+                    .border_color(rgb(herdr::BORDER))
+                    .child(button(
+                        "play",
+                        if p.playing { "stop" } else { "play" },
+                        cx,
+                        |v| v.player.toggle(),
+                    ))
+                    .child(button("live", "live", cx, |v| v.player.go_live()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(22.))
+                            .child(
+                                canvas(
+                                    |_, _, _| {},
+                                    move |b, _, window, _| {
+                                        timeline.set(b);
+                                        paint_timeline(b, &marks, cursor, window)
+                                    },
+                                )
+                                .size_full(),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                                    this.scrub = true;
+                                    this.scrub_to(ev.position);
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(220.))
+                            .text_color(rgb(if p.live { herdr::YELLOW } else { herdr::DIM }))
+                            .child(format!("{} UTC  {status}", clock(t))),
+                    ),
+            )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
-                if let Some((app, grab)) = &this.drag {
+                if this.scrub {
+                    this.scrub_to(ev.position);
+                } else if let Some((app, grab)) = &this.drag {
                     let p = this.at(ev.position);
                     this.state.place(app, [p[0] - grab[0], p[1] - grab[1]]);
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, _| {
-                if this.drag.take().is_some() && let Err(e) = this.state.save() {
-                    eprintln!("saving layout: {e:#}");
-                }
-            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.scrub = false;
+                    if this.drag.take().is_some()
+                        && let Err(e) = this.state.save()
+                    {
+                        eprintln!("saving layout: {e:#}");
+                    }
+                }),
+            )
     }
 }
 
 fn main() -> anyhow::Result<()> {
     let (rx, state) = k8s_viz::start()?;
     Application::new().run(move |cx| {
-        cx.open_window(WindowOptions { focus: true, titlebar: Some(gpui::TitlebarOptions { title: Some("k8s-viz".into()), ..Default::default() }), ..Default::default() }, |_, cx| cx.new(|_| Viz { rx, state, drag: None, origin: Default::default() }))
-            .unwrap();
+        let opts = WindowOptions {
+            focus: true,
+            // transparent titlebar: the canvas color runs under the traffic lights, like Herdr's own window
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("k8s-viz".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(12.), px(12.))),
+            }),
+            ..Default::default()
+        };
+        cx.open_window(opts, |window, cx| {
+            cx.new(|cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus);
+                let b = Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: window.viewport_size(),
+                };
+                Viz {
+                    rx,
+                    state,
+                    player: Player::default(),
+                    last_frame: Instant::now(),
+                    drag: None,
+                    scrub: false,
+                    graph: Rc::new(Cell::new(b)),
+                    timeline: Default::default(),
+                    focus,
+                }
+            })
+        })
+        .unwrap();
         cx.on_window_closed(|cx| cx.quit()).detach();
         cx.activate(true);
     });

@@ -13,7 +13,11 @@ log source ──lines──▶ rules ──Event──▶ State ──Scene─�
  later: files)         from/to/label)    fading labels)
 ```
 
-- **Source**: streams lines tagged with the pod's `app` label. It's `kube` log streams today; files would let you replay an incident later.
+- **Source**: live `kube` log streams, lines tagged with the pod's `app` label. Every run records the raw
+  lines to `recordings/<ns>-<unix secs>.tsv` (`<unix ms>\t<app>\t<line>`).
+- **Timeline**: the app keeps the whole session in memory in time order, so the picture at any moment can be
+  redrawn. Bottom bar: play/stop, `live`, and a slider with a mark per event (red = error).
+  Keys: j/k stop and step 1s back/forward, space play/stop, End = live. Colors and font follow Herdr's zed theme. A log pane shows the raw lines up to the cursor.
 - **Rules** (`rules/<demo>.txt`): `app regex | line regex | target app or - | label`; target and label may use `$1..`,
   lines containing `ERROR` render red. A match yields an
   `Event { from, to?, text }`. Arrows (edges) are discovered from events. They are not declared up front.
@@ -29,6 +33,6 @@ log source ──lines──▶ rules ──Event──▶ State ──Scene─�
 - Sticky per-pod status (e.g. `workflow: SAP r12 in progress`) next to the fading labels.
 - Flow-ordered layout instead of a circle in pod-list order.
 - Watch pods instead of listing them once, so restarts and scale-ups show up.
-- Replay from a file, with a timeline scrubber.
+- Open an old recording in the app.
 - Correlate events by id (e.g. order #N) to trace one request across services.
 - Rule options: colour/severity, counters on edges instead of labels.
