@@ -97,7 +97,8 @@ func makePanel(_ m: Mask) -> NSWindow {
     p.hasShadow = false
     // Not .canJoinAllSpaces: a panel lives on the Space it was shown on and slides with it when you
     // switch Spaces, instead of being hidden and re-shown a tick late (the flicker).
-    p.collectionBehavior = [.fullScreenAuxiliary]
+    // .transient: Mission Control / App Exposé hide the panels instead of listing them as windows.
+    p.collectionBehavior = [.transient, .fullScreenAuxiliary]
     return p
 }
 
