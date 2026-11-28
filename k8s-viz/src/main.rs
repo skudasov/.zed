@@ -3,7 +3,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render, SharedString,
     TextRun, Window, WindowOptions, canvas, div, font, point, prelude::*, px, quad, rgb, size,
 };
-use k8s_viz::player::Player;
+use k8s_viz::player::{Mode, Player};
 use k8s_viz::record::now_ms;
 use k8s_viz::{Msg, POD_SIZE, Pt, Scene, State};
 use std::cell::Cell;
@@ -89,8 +89,12 @@ fn clock(ms: u64) -> String {
     )
 }
 
-fn line(path: &[Pt], o: Point<Pixels>, c: Hsla, w: f32, window: &mut Window) {
+/// `dash`: dash and gap length in px, 0 for a solid line.
+fn line(path: &[Pt], o: Point<Pixels>, c: Hsla, w: f32, dash: f32, window: &mut Window) {
     let mut b = PathBuilder::stroke(px(w));
+    if dash > 0.0 {
+        b = b.dash_array(&[px(dash)]);
+    }
     b.move_to(o + point(px(path[0][0]), px(path[0][1])));
     for p in &path[1..] {
         b.line_to(o + point(px(p[0]), px(p[1])));
@@ -106,6 +110,7 @@ fn text(
     at: Pt,
     below: bool,
     size: f32,
+    bold: bool,
     c: Hsla,
     o: Point<Pixels>,
     window: &mut Window,
@@ -113,7 +118,7 @@ fn text(
 ) {
     let run = TextRun {
         len: s.len(),
-        font: font(herdr::FONT),
+        font: gpui::Font { weight: if bold { gpui::FontWeight::BOLD } else { gpui::FontWeight::NORMAL }, ..font(herdr::FONT) },
         color: c,
         background_color: None,
         underline: None,
@@ -130,13 +135,13 @@ fn text(
 }
 
 fn paint(s: Scene, o: Point<Pixels>, window: &mut Window, cx: &mut App) {
-    for (a, b, active) in s.arrows {
+    for (a, b, active, dotted) in s.arrows {
         let c = if active {
             color(herdr::YELLOW, 1.0)
         } else {
             color(herdr::DIM, 1.0)
         };
-        line(&[a, b], o, c, 2.0, window);
+        line(&[a, b], o, c, 2.0, if dotted { 4.0 } else { 0.0 }, window);
         // arrowhead: two short strokes back from the tip, ±0.5 rad
         let ang = (b[1] - a[1]).atan2(b[0] - a[0]);
         for side in [-0.5f32, 0.5] {
@@ -146,6 +151,7 @@ fn paint(s: Scene, o: Point<Pixels>, window: &mut Window, cx: &mut App) {
                 o,
                 c,
                 2.0,
+                0.0,
                 window,
             );
         }
@@ -169,6 +175,7 @@ fn paint(s: Scene, o: Point<Pixels>, window: &mut Window, cx: &mut App) {
             [c[0], c[1] + 9.0],
             false,
             14.0,
+            false,
             color(herdr::FOREGROUND, 1.0),
             o,
             window,
@@ -181,7 +188,8 @@ fn paint(s: Scene, o: Point<Pixels>, window: &mut Window, cx: &mut App) {
             l.at,
             l.below,
             13.0,
-            color(l.rgb, l.alpha),
+            l.bold,
+            color(if l.error { herdr::RED } else { herdr::YELLOW }, l.alpha),
             o,
             window,
             cx,
@@ -198,6 +206,7 @@ fn paint_timeline(b: Bounds<Pixels>, marks: &[(f32, bool)], cursor: f32, window:
         o,
         color(herdr::BORDER, 1.0),
         2.0,
+        0.0,
         window,
     );
     for &(f, err) in marks {
@@ -206,7 +215,7 @@ fn paint_timeline(b: Bounds<Pixels>, marks: &[(f32, bool)], cursor: f32, window:
         } else {
             color(herdr::YELLOW, 0.5)
         };
-        line(&[[f * w, h * 0.25], [f * w, h * 0.75]], o, c, 1.0, window);
+        line(&[[f * w, h * 0.25], [f * w, h * 0.75]], o, c, 1.0, 0.0, window);
     }
     let x = cursor * w;
     let knob = Bounds {
@@ -247,7 +256,7 @@ impl Render for Viz {
             self.state.apply(msg);
         }
         let now = now_ms();
-        let span = (self.state.span().map_or(now, |s| s.0), now);
+        let span = (self.state.first_ts().unwrap_or(now), now);
         self.player
             .tick(self.last_frame.elapsed().as_secs_f64() * 1000.0, span);
         self.last_frame = Instant::now();
@@ -286,7 +295,7 @@ impl Render for Viz {
 
         let (graph, timeline) = (self.graph.clone(), self.timeline.clone());
         let p = &self.player;
-        let status = if p.live {
+        let status = if p.mode == Mode::Live {
             "LIVE".to_string()
         } else {
             format!("{:+.1}s", (t as f64 - span.1 as f64) / 1000.0)
@@ -347,7 +356,7 @@ impl Render for Viz {
                     .border_color(rgb(herdr::BORDER))
                     .child(button(
                         "play",
-                        if p.playing { "stop" } else { "play" },
+                        if p.mode == Mode::Stopped { "play" } else { "stop" },
                         cx,
                         |v| v.player.toggle(),
                     ))
@@ -377,7 +386,7 @@ impl Render for Viz {
                     .child(
                         div()
                             .w(px(220.))
-                            .text_color(rgb(if p.live { herdr::YELLOW } else { herdr::DIM }))
+                            .text_color(rgb(if p.mode == Mode::Live { herdr::YELLOW } else { herdr::DIM }))
                             .child(format!("{} UTC  {status}", clock(t))),
                     ),
             )

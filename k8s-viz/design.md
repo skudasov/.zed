@@ -18,7 +18,7 @@ log source ──lines──▶ rules ──Event──▶ State ──Scene─�
 - **Timeline**: the app keeps the whole session in memory in time order, so the picture at any moment can be
   redrawn. Bottom bar: play/stop, `live`, and a slider with a mark per event (red = error).
   Keys: j/k stop and step 1s back/forward, space play/stop, End = live. Colors and font follow Herdr's zed theme. A log pane shows the raw lines up to the cursor.
-- **Rules** (`rules/<demo>.txt`): `app regex | line regex | target app or - | label`; target and label may use `$1..`,
+- **Rules** (`rules/<demo>.txt`): `app regex | line regex | target app or - | label | mode`; target and label may use `$1..`; mode is `arrow` or `dot-arrow` with a target, `text` or `bold-text` with `-`;
   lines containing `ERROR` render red. A match yields an
   `Event { from, to?, text }`. Arrows (edges) are discovered from events. They are not declared up front.
 - **State**: the apps, edges and live labels it has seen, plus a layout. `State::scene()` produces flat

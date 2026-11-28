@@ -5,7 +5,7 @@ pub mod rules;
 use futures::{AsyncBufReadExt, TryStreamExt};
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, ListParams, LogParams};
-use rules::{Event, Rule};
+use rules::{Event, Mode, Rule};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
@@ -34,8 +34,8 @@ const BUBBLE_TTL_MS: u64 = 3000;
 pub struct Scene {
     /// box center, app name
     pub boxes: Vec<(Pt, String)>,
-    /// from, to (already clipped to box edges), active
-    pub arrows: Vec<(Pt, Pt, bool)>,
+    /// from, to (already clipped to box edges), active, dotted
+    pub arrows: Vec<(Pt, Pt, bool, bool)>,
     pub labels: Vec<Label>,
 }
 
@@ -44,7 +44,9 @@ pub struct Label {
     /// true: `at` is the label's top-center, false: its bottom-center
     pub below: bool,
     pub text: String,
-    pub rgb: u32,
+    /// from an ERROR line
+    pub error: bool,
+    pub bold: bool,
     pub alpha: f32,
 }
 
@@ -54,13 +56,13 @@ pub struct Label {
 pub struct State {
     rules: Arc<Vec<Rule>>,
     apps: Vec<String>,
-    /// from, to, first time seen
-    edges: Vec<(String, String, u64)>,
+    /// from, to, first time seen, dotted (the mode of the rule that drew it first)
+    edges: Vec<(String, String, u64, bool)>,
     lines: Vec<LogLine>,
     events: Vec<(u64, Event)>,
     /// box centers placed by hand, persisted to `layout_path`
     pinned: HashMap<String, Pt>,
-    layout_path: Option<PathBuf>,
+    layout_path: PathBuf,
     /// boxes as last laid out, for hit-testing
     placed: Vec<(Pt, String)>,
 }
@@ -76,7 +78,7 @@ impl State {
         Ok(State {
             rules,
             pinned,
-            layout_path: Some(path),
+            layout_path: path,
             ..Default::default()
         })
     }
@@ -95,10 +97,7 @@ impl State {
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
-        if let Some(p) = &self.layout_path {
-            std::fs::write(p, serde_json::to_string_pretty(&self.pinned)?)?;
-        }
-        Ok(())
+        Ok(std::fs::write(&self.layout_path, serde_json::to_string_pretty(&self.pinned)?)?)
     }
 
     fn add_app(&mut self, a: &str) {
@@ -120,18 +119,18 @@ impl State {
         let Some(ev) = ev else { return };
         if let Some(to) = &ev.to {
             self.add_app(to);
-            match self.edges.iter_mut().find(|(a, b, _)| *a == ev.from && b == to) {
+            match self.edges.iter_mut().find(|(a, b, ..)| *a == ev.from && b == to) {
                 Some(e) => e.2 = e.2.min(ts),
-                None => self.edges.push((ev.from.clone(), to.clone(), ts)),
+                None => self.edges.push((ev.from.clone(), to.clone(), ts, ev.mode == Mode::DotArrow)),
             }
         }
         let i = self.events.partition_point(|(t, _)| *t <= ts);
         self.events.insert(i, (ts, ev));
     }
 
-    /// First and last log line time.
-    pub fn span(&self) -> Option<(u64, u64)> {
-        Some((self.lines.first()?.ts, self.lines.last()?.ts))
+    /// Time of the first log line.
+    pub fn first_ts(&self) -> Option<u64> {
+        Some(self.lines.first()?.ts)
     }
 
     /// Up to `n` log lines at or before `now`, oldest first.
@@ -147,7 +146,7 @@ impl State {
 
     /// Sideways shift for edge a->b (unit direction `d`) when b->a also exists, so the two arrows don't overlap.
     fn side(&self, a: &str, b: &str, d: Pt) -> Pt {
-        let twin = self.edges.iter().any(|(x, y, _)| x == b && y == a);
+        let twin = self.edges.iter().any(|(x, y, ..)| x == b && y == a);
         if twin {
             [-d[1] * 8.0, d[0] * 8.0]
         } else {
@@ -176,13 +175,10 @@ impl State {
             ..Default::default()
         };
         self.placed = s.boxes.clone();
-        for (a, b, _) in self.edges.iter().filter(|e| e.2 <= now) {
+        for (a, b, _, dotted) in self.edges.iter().filter(|e| e.2 <= now) {
             let active = bubbles.iter().any(|(_, ev)| &ev.from == a && ev.to.as_ref() == Some(b));
             let (pa, pb) = (pos(a), pos(b));
-            let len = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2))
-                .sqrt()
-                .max(1e-3);
-            let d = [(pb[0] - pa[0]) / len, (pb[1] - pa[1]) / len];
+            let d = dir(pa, pb);
             // distance from box center to its border along d, so arrows start/end at the edge
             let pad = (POD_SIZE[0] / 2.0 / d[0].abs()).min(POD_SIZE[1] / 2.0 / d[1].abs()) + 4.0;
             let o = self.side(a, b, d);
@@ -190,6 +186,7 @@ impl State {
                 [pa[0] + d[0] * pad + o[0], pa[1] + d[1] * pad + o[1]],
                 [pb[0] - d[0] * pad + o[0], pb[1] - d[1] * pad + o[1]],
                 active,
+                *dotted,
             ));
         }
         for (ts, ev) in bubbles {
@@ -198,10 +195,7 @@ impl State {
             let (at, below) = match &ev.to {
                 Some(to) => {
                     let q = pos(to);
-                    let len = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2))
-                        .sqrt()
-                        .max(1e-3);
-                    let o = self.side(&ev.from, to, [(q[0] - p[0]) / len, (q[1] - p[1]) / len]);
+                    let o = self.side(&ev.from, to, dir(p, q));
                     // label sits on the arrow's own side, so a reply's label doesn't cover the request's
                     let below = o[1] > 0.0;
                     (
@@ -220,17 +214,23 @@ impl State {
                 }
                 None => ([p[0], p[1] + POD_SIZE[1] / 2.0 + 4.0 + age * 15.0], true),
             };
-            let rgb = if ev.error { 0xcb5e65 } else { 0xf4c37b }; // Herdr theme red / yellow
             s.labels.push(Label {
                 at,
                 below,
                 text: ev.text.clone(),
-                rgb,
+                error: ev.error,
+                bold: ev.mode == Mode::BoldText,
                 alpha: 1.0 - age * 1000.0 / BUBBLE_TTL_MS as f32,
             });
         }
         s
     }
+}
+
+/// Unit vector from `p` toward `q`.
+fn dir(p: Pt, q: Pt) -> Pt {
+    let len = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt().max(1e-3);
+    [(q[0] - p[0]) / len, (q[1] - p[1]) / len]
 }
 
 /// `<namespace> <rules.txt>`: streams the namespace's logs (recording them) in a background thread.
@@ -312,14 +312,14 @@ mod tests {
 
     #[test]
     fn scene_at_any_time() {
-        let rules = Arc::new(rules::parse("a | call (\\d) | b | c$1").unwrap());
+        let rules = Arc::new(rules::parse("a | call (\\d) | b | c$1 | arrow").unwrap());
         let mut s = State::load(std::env::temp_dir().join("k8s-viz-unused.json"), rules).unwrap();
         let line = |ts, l: &str| Msg::Line { ts, app: "a".into(), line: l.into() };
         // out of order on purpose
         s.apply(line(5000, "call 2"));
         s.apply(line(1000, "call 1"));
         s.apply(line(2000, "noise"));
-        assert_eq!(s.span(), Some((1000, 5000)));
+        assert_eq!(s.first_ts(), Some(1000));
         assert!(s.scene(800.0, 600.0, 500).arrows.is_empty(), "edge not seen yet");
         let texts = |sc: Scene| sc.labels.into_iter().map(|l| l.text).collect::<Vec<_>>();
         assert_eq!(texts(s.scene(800.0, 600.0, 1500)), ["c1"]);
