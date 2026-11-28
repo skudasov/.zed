@@ -15,6 +15,8 @@
     "cmd-5": "mod.open:gomap",
     "cmd-.": "app.palette",
     "cmd-s": "mod.open:tab-jump",
-    "cmd-shift-t": "mod.open:atuin-threads"
+    "cmd-shift-t": "mod.open:atuin-threads",
+    "cmd-w": "mod.open:close-tab",
+    "f2": "mod.open:rename-tab"
   }
 }

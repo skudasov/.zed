@@ -4,15 +4,20 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
-import { run, theme, props, closeOverlay, openOverlay } from "herdr";
+import { run, spaces, theme, props, closeOverlay, openOverlay } from "herdr";
 
 // Next keystroke -> what it does.
 // C opens Changes (zed-changes, the git diff of the focused pane's repo) over the
 // whole window below the tab bar, same as cmd-2. Esc closes it.
 const KEYS = {
-  x: () => run("tab.close", {}),
-  "shift-w": () => run("space.rename", {}),
-  "shift-t": () => run("tab.rename", {}),
+  // Windows, not Herdr's dimming dialogs (the window-overlay masks don't match the dim): see close-tab, rename-tab.
+  x: () => run("mod.open", { name: "close-tab" }),
+  "shift-w": () => {
+    const s = spaces().find((s) => s.active);
+    if (s) openOverlay({ mod: "prompt", kind: "window", key: "ask-name", width: 360,
+      props: { title: "Rename space", value: s.named ? s.name : "", command: { name: "space.rename", args: { id: s.id } } } });
+  },
+  "shift-t": () => run("mod.open", { name: "rename-tab" }),
   "shift-c": () =>
     openOverlay({ mod: "zed-changes", kind: "window", frame: "none", width: 1, height: 1 }),
 };
