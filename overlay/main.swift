@@ -55,6 +55,7 @@ let masks = [
 // macOS window corner radius (continuous curve), fitted pixel-by-pixel against Zed, Herdr and Chrome screenshots
 let cornerRadius: CGFloat = 12
 let sideMargin: CGFloat = 2 // pt left/right, keeps the target window border visible
+let border: CGFloat = 1 // pt, the window's light edge line; the fill is inset by it so top/bottom edges and corners keep it too
 func bandRect(_ b: Band, in w: CGRect, pad: CGFloat = 0) -> CGRect {
     // bottom bands sit pad higher; one touching the grid bottom also covers the pad strip below it
     let shift = b.edge == .top ? 0 : pad
@@ -90,7 +91,7 @@ func makePanel(_ m: Mask) -> NSWindow {
     v.layer!.masksToBounds = true
     let fill = CALayer()
     fill.backgroundColor = m.color.cgColor
-    fill.cornerRadius = cornerRadius
+    fill.cornerRadius = cornerRadius // not concentric (11): 12 leaves the border's soft inner fringe on the curve visible
     fill.cornerCurve = .continuous
     v.layer!.addSublayer(fill)
     p.ignoresMouseEvents = true
@@ -122,7 +123,7 @@ func refresh() {
             p.setFrame(NSRect(x: r.minX, y: primaryH - r.maxY, width: r.width, height: r.height), display: false)
             CATransaction.begin(); CATransaction.setDisableActions(true)
             // window rect in panel-local y-up coords
-            p.contentView!.layer!.sublayers![0].frame = CGRect(x: w.minX - r.minX, y: r.maxY - w.maxY, width: w.width, height: w.height)
+            p.contentView!.layer!.sublayers![0].frame = CGRect(x: w.minX - r.minX, y: r.maxY - w.maxY, width: w.width, height: w.height).insetBy(dx: border, dy: border)
             CATransaction.commit()
             // Frontmost app: floating level, so raising its window on activation can't cover the masks (no flash).
             // Cost: its own popups/dialogs over the strips are hidden too. Background apps: normal level, just above their window.
