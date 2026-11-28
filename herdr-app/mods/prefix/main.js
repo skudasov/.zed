@@ -7,14 +7,14 @@ import { v_flex } from "gpui-base";
 import { run, theme, props, closeOverlay, openOverlay } from "herdr";
 
 // Next keystroke -> what it does.
-// C opens Changes (zed-changes, the git diff of the focused pane's repo) filling
-// the window; cmd-2 opens it as a popover. Esc closes either.
+// C opens Changes (zed-changes, the git diff of the focused pane's repo) over the
+// whole window below the tab bar, same as cmd-2. Esc closes it.
 const KEYS = {
   x: () => run("tab.close", {}),
   "shift-w": () => run("space.rename", {}),
   "shift-t": () => run("tab.rename", {}),
   "shift-c": () =>
-    openOverlay({ mod: "zed-changes", kind: "window", frame: "none", width: 0.8, height: 0.85 }),
+    openOverlay({ mod: "zed-changes", kind: "window", frame: "none", width: 1, height: 1 }),
 };
 
 export default class Prefix extends View {
