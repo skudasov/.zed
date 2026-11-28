@@ -69,6 +69,7 @@ export default class Snippets extends View {
         if (filterKey(this, e, ["j", "k"]));
         else if (k === "j" || k === "down") this.at = Math.min(this.at + 1, items.length - 1);
         else if (k === "k" || k === "up") this.at = Math.max(this.at - 1, 0);
+        else if (k === "escape") closeOverlay(props().overlay); // a window overlay sends esc to the mod
         else if (k === "enter" && items[this.at]) {
           cx.write_to_clipboard(items[this.at].text);
           closeOverlay(props().overlay);

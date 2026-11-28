@@ -425,8 +425,7 @@ export default class GoMap extends View {
     const shown = this.rows.slice(this.top, this.top + this.fits() + 1);
     const panel = v_flex()
       .id("gomap")
-      .w("85%")
-      .h("85%")
+      .size_full()
       .rounded(10)
       .border_1()
       .border_color(t.border)
@@ -471,20 +470,7 @@ export default class GoMap extends View {
             ),
           ),
       );
-    // A window (mod.json) instead of a dialog, so escape reaches the mod. Windows
-    // don't dim, so it fills the app and draws the dim itself; a click on the dim
-    // closes it, and every press stops here so the full-size window never drags.
-    return div()
-      .id("dim")
-      .size_full()
-      .flex()
-      .items_center()
-      .justify_center()
-      .bg("#00000066")
-      .on_mouse_down("left", (_e, cx) => {
-        cx.stop_propagation();
-        closeOverlay(props().overlay);
-      })
-      .child(panel);
+    // A sized window (mod.json): no dim, no click-outside close.
+    return panel;
   }
 }

@@ -665,8 +665,7 @@ export default class Changes extends View {
           : "j/k file · Enter diff · ⇧Enter send";
     const panel = v_flex()
       .id("changes")
-      .w("80%")
-      .h("85%")
+      .size_full()
       .min_h(0)
       .rounded(10)
       .overflow_hidden()
@@ -886,19 +885,7 @@ export default class Changes extends View {
             ),
         ),
       );
-    // A window overlay (mod.json), so Esc reaches the mod instead of closing
-    // a dialog: it draws its own dim, and a click on the dim closes it.
-    return div()
-      .id("dim")
-      .size_full()
-      .flex()
-      .items_center()
-      .justify_center()
-      .bg("#00000066")
-      .on_mouse_down("left", (_e, cx) => {
-        cx.stop_propagation();
-        closeOverlay(props().overlay);
-      })
-      .child(panel);
+    // A sized window (mod.json): no dim, no click-outside close.
+    return panel;
   }
 }

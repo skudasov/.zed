@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Pull requests", "overlay": { "kind": "dialog", "width": 800, "height": 0.8 } }
+{ "place": "none", "title": "Pull requests", "overlay": { "kind": "window", "width": 800, "height": 0.8 } }

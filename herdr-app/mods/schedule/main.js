@@ -8,7 +8,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { shared, setShared, notify, theme, props, run, settings } from "herdr";
+import { shared, setShared, notify, theme, props, closeOverlay, run, settings } from "herdr";
 
 const DAY_START = 10; // hours shown on the line
 const DAY_END = 24;
@@ -123,7 +123,8 @@ export default class Schedule extends View {
       save(all.filter((_, i) => i !== this.at));
       this.at = Math.max(0, Math.min(this.at, all.length - 2));
     } else if (typed) this.q += typed;
-    else return; // escape on empty input: Herdr closes the dialog
+    else if (k === "escape") closeOverlay(props().overlay); // a window overlay sends esc to the mod
+    else return;
     cx.stop_propagation();
     cx.notify();
   }

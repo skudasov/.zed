@@ -5,7 +5,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, spaces, panes, run, theme, appHome, readTextFile } from "herdr";
+import { exec, spaces, panes, run, theme, appHome, readTextFile, props, closeOverlay } from "herdr";
 
 // `atuin` from the user's PATH, unless `local.json` beside this file names another build
 // (`{ "atuin": "/path/to/atuin" }`): the CLI must match the running daemon.
@@ -73,6 +73,10 @@ export default class Threads extends View {
       this.refresh(cx);
     });
     cx.timer.every(REFRESH, (cx) => this.refresh(cx));
+    // A window overlay neither takes the keyboard nor closes on esc by itself.
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+    cx.timer.after(50, () => this.handle.focus());
   }
 
   refresh(cx) {
@@ -211,6 +215,12 @@ export default class Threads extends View {
 
     return v_flex()
       .id("root")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        if (e.keystroke !== "escape" || !props()?.overlay) return;
+        closeOverlay(props().overlay);
+        cx.stop_propagation();
+      })
       .size_full()
       .bg(t.chrome)
       .text_size(12.5)

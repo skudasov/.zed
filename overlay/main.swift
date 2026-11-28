@@ -7,6 +7,7 @@ struct Band {
     let edge: Edge
     let offset: CGFloat  // pt from that edge
     let height: CGFloat
+    var width: CGFloat? = nil // pt from the window's left edge; nil = full width
 }
 
 // What to hide in which app. Add more entries for other windows.
@@ -19,6 +20,9 @@ struct Mask {
 let masks = [
     Mask(app: "Herdr", color: NSColor(srgbRed: 0x30 / 255, green: 0x31 / 255, blue: 0x35 / 255, alpha: 1), bands: [
         Band(edge: .top, offset: 0, height: 38),      // title/tab bar
+        Band(edge: .bottom, offset: 104, height: 52), // Claude status rows + the separator above the prompt (not the spinner line, it scrolls)
+        Band(edge: .bottom, offset: 67, height: 37, width: 24), // the prompt's ❯ (typed text starts at 28pt)
+        Band(edge: .bottom, offset: 0, height: 67),   // separator below the prompt + footer (mode line)
     ]),
     Mask(app: "Zed", color: NSColor(srgbRed: 0x30 / 255, green: 0x31 / 255, blue: 0x35 / 255, alpha: 1), bands: [
         Band(edge: .top, offset: 0, height: 35),      // title bar
@@ -35,7 +39,7 @@ let cornerRadius: CGFloat = 12
 let sideMargin: CGFloat = 2 // pt left/right, keeps the target window border visible
 func bandRect(_ b: Band, in w: CGRect) -> CGRect {
     let y = b.edge == .top ? w.minY + b.offset : w.maxY - b.offset - b.height
-    return CGRect(x: w.minX + sideMargin, y: y, width: w.width - 2 * sideMargin, height: b.height)
+    return CGRect(x: w.minX + sideMargin, y: y, width: (b.width ?? w.width - sideMargin) - sideMargin, height: b.height)
 }
 assert(bandRect(Band(edge: .bottom, offset: 0, height: 64), in: CGRect(x: 0, y: 32, width: 1512, height: 950)) == CGRect(x: 2, y: 918, width: 1508, height: 64))
 

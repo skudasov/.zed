@@ -147,8 +147,7 @@ export default class TabJump extends View {
 
     const panel = v_flex()
       .id("tab-jump")
-      .w("48%")
-      .max_h("80%")
+      .w_full()
       .rounded(10)
       .border_1()
       .border_color(t.border)
@@ -201,19 +200,11 @@ export default class TabJump extends View {
           .child(dim("type filter"))
           .child(dim("esc close")),
       );
-    // A window overlay (mod.json) so escape reaches the mod: it draws its own dim,
-    // and a click on the dim closes it.
-    return div()
-      .id("dim")
+    // A full-app window (mod.json); mod.json can't size it "window minus the tab bar", so the
+    // top 38px (layouts/zed.json "tabs") stays see-through to keep the tab bar visible.
+    return v_flex()
       .size_full()
-      .flex()
-      .items_center()
-      .justify_center()
-      .bg("#00000066")
-      .on_mouse_down("left", (_e, cx) => {
-        cx.stop_propagation();
-        closeOverlay(props().overlay);
-      })
-      .child(panel);
+      .child(div().h(38).flex_none().on_mouse_down("left", (_e, cx) => cx.stop_propagation()))
+      .child(panel.flex_1().min_h(0));
   }
 }

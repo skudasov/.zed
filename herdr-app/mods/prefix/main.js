@@ -14,7 +14,7 @@ const KEYS = {
   "shift-w": () => run("space.rename", {}),
   "shift-t": () => run("tab.rename", {}),
   "shift-c": () =>
-    openOverlay({ mod: "zed-changes", kind: "dialog", width: 1, height: 1 }),
+    openOverlay({ mod: "zed-changes", kind: "window", frame: "none", width: 0.8, height: 0.85 }),
 };
 
 export default class Prefix extends View {

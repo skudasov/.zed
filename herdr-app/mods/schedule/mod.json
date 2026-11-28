@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Schedule", "overlay": { "kind": "dialog", "width": 760, "height": 0.6 } }
+{ "place": "none", "title": "Schedule", "overlay": { "kind": "window", "width": 760, "height": 0.6 } }

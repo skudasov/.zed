@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Threads", "overlay": { "width": 400, "height": 560 } }
+{ "place": "none", "title": "Threads", "overlay": { "kind": "window", "width": 400, "height": 560 } }

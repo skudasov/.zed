@@ -201,7 +201,8 @@ export default class Prs extends View {
         } else if (k === "k" || k === "up") {
           this.at = Math.max(this.at - 1, 0);
           this.open = false;
-        } else if (k === "c") this.open = !this.open;
+        } else if (k === "escape") closeOverlay(props().overlay); // a window overlay sends esc to the mod
+        else if (k === "c") this.open = !this.open;
         else if (k === "enter" && sel) exec("/usr/bin/open", [sel.url]);
         else return;
         cx.stop_propagation();
