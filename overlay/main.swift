@@ -17,14 +17,21 @@ struct Mask {
     let bands: [Band]
     // Terminal row grid (pt): bottom bands are measured from the last full row, not the window edge,
     // since the leftover strip below it changes with window height (16" vs 14" screen).
-    var grid: (top: CGFloat, row: CGFloat)? = nil
+    var grid: Grid? = nil
 }
+// chrome: fixed pt around the rows (tab bar + paddings); bottom: fixed padding under the last row.
+// Herdr centers the rows, so half of the leftover (< one row) also goes under the last row.
+struct Grid { let chrome, row, bottom: CGFloat }
 
 // Empty strip between the last full terminal row and the window's bottom edge.
-func gridPad(_ g: (top: CGFloat, row: CGFloat)?, windowHeight h: CGFloat) -> CGFloat {
-    g.map { (h - $0.top).truncatingRemainder(dividingBy: $0.row) } ?? 0
+func gridPad(_ g: Grid?, windowHeight h: CGFloat) -> CGFloat {
+    g.map { $0.bottom + ((h - $0.chrome).truncatingRemainder(dividingBy: $0.row) / 2).rounded(.down) } ?? 0
 }
-assert(gridPad((51, 20), windowHeight: 1085) == 14) // 16" MacBook, measured from a screenshot
+// Measured from Herdr screenshots: 1085 = 16" MacBook, 950 = 14"; 940..925 = 14" window resized.
+let herdrGrid = Grid(chrome: 55, row: 20, bottom: 9) // JetBrains Mono 15pt
+for (h, pad) in [(1085, 14), (950, 16), (940, 11), (935, 9), (930, 16), (925, 14)] as [(CGFloat, CGFloat)] {
+    assert(gridPad(herdrGrid, windowHeight: h) == pad, "gridPad(\(h))")
+}
 
 
 let masks = [
@@ -34,7 +41,7 @@ let masks = [
         Band(edge: .bottom, offset: 62, height: 57),  // Claude status row + the separator above the prompt (not the spinner line, it scrolls)
         Band(edge: .bottom, offset: 36, height: 26, width: 24), // the prompt's ❯ (typed text starts at 28pt)
         Band(edge: .bottom, offset: 0, height: 36),   // separator below the prompt + footer (mode line); grows down to the window edge
-    ], grid: (top: 51, row: 20)), // JetBrains Mono 15pt
+    ], grid: herdrGrid),
     Mask(app: "Zed", color: NSColor(srgbRed: 0x30 / 255, green: 0x31 / 255, blue: 0x35 / 255, alpha: 1), bands: [
         Band(edge: .top, offset: 0, height: 35),      // title bar
         Band(edge: .bottom, offset: 0, height: 28),   // status bar
@@ -58,7 +65,7 @@ func bandRect(_ b: Band, in w: CGRect, pad: CGFloat = 0) -> CGRect {
 }
 assert(bandRect(Band(edge: .bottom, offset: 0, height: 64), in: CGRect(x: 0, y: 32, width: 1512, height: 950)) == CGRect(x: 2, y: 918, width: 1508, height: 64))
 assert(bandRect(Band(edge: .bottom, offset: 0, height: 36), in: CGRect(x: 0, y: 32, width: 1728, height: 1085), pad: 14) == CGRect(x: 2, y: 1067, width: 1724, height: 50))
-assert(bandRect(Band(edge: .bottom, offset: 36, height: 26), in: CGRect(x: 0, y: 32, width: 1728, height: 1085), pad: 14) == CGRect(x: 2, y: 1039, width: 1724, height: 26))
+assert(bandRect(Band(edge: .bottom, offset: 36, height: 26), in: CGRect(x: 0, y: 32, width: 1728, height: 1085), pad: 14) == CGRect(x: 2, y: 1041, width: 1724, height: 26))
 
 // Frontmost on-screen normal window of an app: CG bounds + window number.
 // Size check skips the app's small helper windows that are also layer 0 (Chrome's hover cards,

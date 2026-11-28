@@ -26,7 +26,7 @@ overlay:
       <key>KeepAlive</key><true/>
     </dict></plist>
     PLIST
-    pkill -f "overlay/overlay" 2>/dev/null || true # a copy started by hand from the repo
+    pkill -x overlay 2>/dev/null || true # a copy started by hand from the repo
     launchctl bootout gui/$(id -u)/local.window-overlay 2>/dev/null || true
     launchctl bootstrap gui/$(id -u) "$plist"
     echo "window-overlay running (LaunchAgent local.window-overlay); Cmd+\` toggles"

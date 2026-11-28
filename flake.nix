@@ -77,13 +77,6 @@
               rtk init -g
               echo "Restart Claude Code for the rtk hook to take effect."
             fi
-
-            # caveman — Claude Code plugin: caveman-speak output cuts ~65% of response tokens
-            # Installs skills + PreToolUse/PostToolUse hooks into ~/.claude
-            if [ ! -f "$HOME/.claude/plugins/caveman/.claude-plugin" ]; then
-              echo "Installing caveman Claude Code plugin..."
-              bash <(curl -fsSL https://raw.githubusercontent.com/JuliusBrussee/caveman/main/hooks/install.sh)
-            fi
           '';
         };
       }
