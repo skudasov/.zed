@@ -341,3 +341,11 @@ chrome-theme:
     echo "  2. Load unpacked -> cmd+shift+g in the picker, paste: $dest"
     echo "  (cmd+shift+. also toggles hidden dirs in any macOS file dialog)"
     echo "  Already loaded? Just hit the reload arrow on the card."
+
+# Branded Chrome ignores --load-extension since v137, and policies need a Web Store
+# update_url, so the closest to one step: path on the clipboard, extensions page open.
+[doc("Open chrome://extensions with the theme path copied")]
+chrome-theme-load: chrome-theme
+    printf %s "$HOME/.config/zed/chrome-theme" | pbcopy
+    osascript -e 'tell application "Google Chrome"' -e 'activate' -e 'if (count windows) = 0 then make new window' -e 'make new tab at end of tabs of front window with properties {URL:"chrome://extensions"}' -e 'end tell'
+    @echo "Path copied. Developer mode on -> Load unpacked -> cmd+shift+g -> cmd+v -> Enter"
