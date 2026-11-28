@@ -1,0 +1,156 @@
+# Fake GitOps fleet: every pod runs the same script, which prints the log lines its service would.
+# Round 1, SAP (secure approval protocol): fleet-controller -> workflow -> bundler -> workflow -> approval -> agents -> approval -> workflow
+# Round 2, SSP (state sync protocol): workflow -> state-sync <- agents poll, then deploy
+apiVersion: v1
+kind: List
+items:
+  - {apiVersion: v1, kind: Namespace, metadata: {name: fleet}}
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata: {name: fleet-sim, namespace: fleet}
+    data:
+      sim.sh: |
+        # One rollout every 40s. Each service acts at fixed seconds of the cycle, so all pods share
+        # one timeline (same node clock). r = rollout id; cell b rejects every 4th rollout.
+        log() { echo "$(date +%T) INFO $*"; }
+        err() { echo "$(date +%T) ERROR $*"; }
+        o=0; [ "$CELL" = b ] && o=1  # cell b acts a second after cell a
+        v=0 last=0
+        while true; do
+          now=$(date +%s)
+          if [ "$now" = "$last" ]; then sleep 0.1; continue; fi
+          last=$now; s=$((now % 40)); r=$((now / 40 % 10000)); bad=$((r % 4 == 0))
+          case "$SVC:$s" in
+            fleet-controller:0) log "new OCI image registry.local/app:1.$r" ;;
+            fleet-controller:1) log "diff computed rollout=$r changed_cells=a,b" ;;
+            fleet-controller:2) log "calling workflow rollout=$r" ;;
+            workflow:3) log "SAP started rollout=$r" ;;
+            workflow:4) log "requesting bundle rollout=$r" ;;
+            bundler:6) log "bundle built rollout=$r manifests=12" ;;
+            bundler:7) log "bundle returned to workflow rollout=$r" ;;
+            workflow:9) log "requesting approval rollout=$r cell=a" ;;
+            workflow:10) log "requesting approval rollout=$r cell=b" ;;
+            approval:11) log "approval request sent to agent-a rollout=$r" ;;
+            approval:12) log "approval request sent to agent-b rollout=$r" ;;
+            agent:$((14 + o)))
+              if [ "$CELL" = b ] && [ $bad = 1 ]; then err "rejected rollout=$r cell=$CELL reason=quota_exceeded"
+              else log "approved rollout=$r cell=$CELL"; fi ;;
+            approval:17)
+              if [ $bad = 1 ]; then err "rejection received rollout=$r cell=b"
+              else log "all approvals collected rollout=$r"; fi ;;
+            workflow:19)
+              if [ $bad = 1 ]; then err "SAP aborted rollout=$r"
+              else log "SAP complete rollout=$r"; fi ;;
+            workflow:21) [ $bad = 1 ] || log "SSP sync bundle rollout=$r cell=a" ;;
+            workflow:22) [ $bad = 1 ] || log "SSP sync bundle rollout=$r cell=b" ;;
+            state-sync:23) [ $bad = 1 ] || log "published version=$r cells=a,b" ;;
+            agent:$((24 + o))) [ $bad = 1 ] || { log "new version=$r detected, deploying"; v=$r; } ;;
+            agent:$((30 + o))) [ $bad = 1 ] || log "deployed version=$r" ;;
+            agent:*) [ $((s % 3)) = $o ] && log "poll state-sync cell=$CELL version=$v" ;;
+          esac
+        done
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata: {name: fleet-controller, namespace: fleet}
+    spec:
+      selector: {matchLabels: {app: fleet-controller}}
+      template:
+        metadata: {labels: {app: fleet-controller}}
+        spec:
+          volumes: [{name: sim, configMap: {name: fleet-sim}}]
+          containers:
+            - name: main
+              image: busybox:1.36
+              command: [sh, /sim/sim.sh]
+              volumeMounts: [{name: sim, mountPath: /sim}]
+              env: [{name: SVC, value: fleet-controller}]
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata: {name: workflow, namespace: fleet}
+    spec:
+      selector: {matchLabels: {app: workflow}}
+      template:
+        metadata: {labels: {app: workflow}}
+        spec:
+          volumes: [{name: sim, configMap: {name: fleet-sim}}]
+          containers:
+            - name: main
+              image: busybox:1.36
+              command: [sh, /sim/sim.sh]
+              volumeMounts: [{name: sim, mountPath: /sim}]
+              env: [{name: SVC, value: workflow}]
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata: {name: bundler, namespace: fleet}
+    spec:
+      selector: {matchLabels: {app: bundler}}
+      template:
+        metadata: {labels: {app: bundler}}
+        spec:
+          volumes: [{name: sim, configMap: {name: fleet-sim}}]
+          containers:
+            - name: main
+              image: busybox:1.36
+              command: [sh, /sim/sim.sh]
+              volumeMounts: [{name: sim, mountPath: /sim}]
+              env: [{name: SVC, value: bundler}]
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata: {name: approval, namespace: fleet}
+    spec:
+      selector: {matchLabels: {app: approval}}
+      template:
+        metadata: {labels: {app: approval}}
+        spec:
+          volumes: [{name: sim, configMap: {name: fleet-sim}}]
+          containers:
+            - name: main
+              image: busybox:1.36
+              command: [sh, /sim/sim.sh]
+              volumeMounts: [{name: sim, mountPath: /sim}]
+              env: [{name: SVC, value: approval}]
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata: {name: state-sync, namespace: fleet}
+    spec:
+      selector: {matchLabels: {app: state-sync}}
+      template:
+        metadata: {labels: {app: state-sync}}
+        spec:
+          volumes: [{name: sim, configMap: {name: fleet-sim}}]
+          containers:
+            - name: main
+              image: busybox:1.36
+              command: [sh, /sim/sim.sh]
+              volumeMounts: [{name: sim, mountPath: /sim}]
+              env: [{name: SVC, value: state-sync}]
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata: {name: agent-a, namespace: fleet}
+    spec:
+      selector: {matchLabels: {app: agent-a}}
+      template:
+        metadata: {labels: {app: agent-a}}
+        spec:
+          volumes: [{name: sim, configMap: {name: fleet-sim}}]
+          containers:
+            - name: main
+              image: busybox:1.36
+              command: [sh, /sim/sim.sh]
+              volumeMounts: [{name: sim, mountPath: /sim}]
+              env: [{name: SVC, value: agent}, {name: CELL, value: a}]
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata: {name: agent-b, namespace: fleet}
+    spec:
+      selector: {matchLabels: {app: agent-b}}
+      template:
+        metadata: {labels: {app: agent-b}}
+        spec:
+          volumes: [{name: sim, configMap: {name: fleet-sim}}]
+          containers:
+            - name: main
+              image: busybox:1.36
+              command: [sh, /sim/sim.sh]
+              volumeMounts: [{name: sim, mountPath: /sim}]
+              env: [{name: SVC, value: agent}, {name: CELL, value: b}]
