@@ -3,7 +3,7 @@ default:
     @just --list
 
 # Everything (except tuicr), configs before the recipes that build on them.
-install: shell-env fonts hammerspoon harlequin lazydocker gh-stack k9s flux9s sofka ocr semgrep semgrep-rules configs atuin herdr-app lazyvim nvim-prompt skills ponytail claude-quiet chrome-theme
+install: shell-env fonts hammerspoon harlequin lazydocker gh-stack k9s flux9s sofka ocr semgrep semgrep-rules configs atuin herdr-app nvim skills ponytail claude-quiet chrome-theme
 
 # Hammerspoon config, reloaded in place.
 hammerspoon:
@@ -179,35 +179,24 @@ herdr-opencode:
     fi
     herdr integration install opencode
 
-# LazyVim (github.com/LazyVim/LazyVim) — a usable Neovim. Installed from the upstream
-# starter, which is a template and not a dependency: its .git is dropped so
-# ~/.config/nvim is yours to edit. An existing config is left alone.
-[doc("LazyVim starter config, plugins synced")]
-lazyvim:
+# The default nvim (~/.config/nvim): minimal, blends into the terminal, made for writing
+# Claude Code prompts (Ctrl+G opens $EDITOR=nvim). A LazyVim config found there is moved
+# aside to ~/.config/nvim.lazyvim-<epoch>, not deleted. Also removes the old per-claude
+# NVIM_APPNAME alias from ~/.zshrc. Copied, never symlinked.
+[doc("Default nvim config (~/.config/nvim), used for Claude prompts (Ctrl+G)")]
+nvim:
     #!/usr/bin/env bash
     set -euo pipefail
     command -v nvim >/dev/null || brew install neovim
-    if [ -d ~/.config/nvim ]; then
-    	echo "~/.config/nvim already exists, leaving it alone"
-    else
-    	git clone --depth 1 https://github.com/LazyVim/starter ~/.config/nvim
-    	rm -rf ~/.config/nvim/.git
-    	echo "Installed LazyVim starter to ~/.config/nvim"
+    if [ -f ~/.config/nvim/lazyvim.json ]; then
+    	mv ~/.config/nvim ~/.config/nvim.lazyvim-$(date +%s)
+    	echo "Moved LazyVim config aside to ~/.config/nvim.lazyvim-*"
     fi
-    # Plugins are fetched on first start otherwise.
-    nvim --headless "+Lazy! sync" +qa 2>&1 | tail -3 || true
-    echo "LazyVim ready"
-
-# Minimal nvim for Claude Code prompts (Ctrl+G): terminal background, no line numbers,
-# no status/command line. Its own NVIM_APPNAME, so LazyVim and EDITOR=nvim stay as they are
-# for everything else; only claude, through the alias, starts nvim with it.
-# Copied (never symlinked); the alias is appended to ~/.zshrc only if missing.
-[doc("Minimal nvim for Claude prompts (Ctrl+G)")]
-nvim-prompt:
-    mkdir -p ~/.config/nvim-prompt
-    cp nvim-prompt/init.lua ~/.config/nvim-prompt/init.lua
-    grep -qxF "alias claude='NVIM_APPNAME=nvim-prompt claude'" ~/.zshrc 2>/dev/null || printf "\n# Ctrl+G in claude opens the minimal prompt nvim (~/.config/nvim-prompt).\nalias claude='NVIM_APPNAME=nvim-prompt claude'\n" >> ~/.zshrc
-    @echo "Installed ~/.config/nvim-prompt/init.lua; new shells get the claude alias"
+    mkdir -p ~/.config/nvim
+    cp nvim-prompt/init.lua ~/.config/nvim/init.lua
+    sed -i '' -e "/^# Ctrl+G in claude opens the minimal prompt nvim/d" -e "/^alias claude='NVIM_APPNAME=nvim-prompt claude'$/d" ~/.zshrc 2>/dev/null || true
+    rm -rf ~/.config/nvim-prompt
+    echo "Installed ~/.config/nvim/init.lua; open a new shell to drop the old claude alias"
 
 # Flux CD TUI in the style of k9s.
 flux9s:

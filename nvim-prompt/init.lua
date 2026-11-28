@@ -1,6 +1,5 @@
--- Minimal nvim for writing Claude Code prompts (Ctrl+G), separate from the LazyVim config.
--- `just nvim-prompt` installs it as ~/.config/nvim-prompt/init.lua and aliases
--- claude='NVIM_APPNAME=nvim-prompt claude', so Ctrl+G's plain `nvim` ($EDITOR) loads this.
+-- Default nvim (~/.config/nvim, installed by `just nvim`), made for writing Claude Code
+-- prompts: Ctrl+G opens $EDITOR=nvim.
 -- Blends into the terminal: its background, no line numbers, no status line / command line.
 
 vim.o.termguicolors = true
