@@ -1,16 +1,10 @@
 use anyhow::{Context, Result, bail};
 use regex::Regex;
+use serde::Deserialize;
 
-pub struct Rule {
-    app: Regex,
-    re: Regex,
-    to: Option<String>,
-    label: String,
-    mode: Mode,
-}
-
-/// How an event is drawn: on an edge (`Arrow`, `DotArrow`) or under its pod (`Text`, `BoldText`).
-#[derive(Debug, PartialEq, Clone, Copy)]
+/// How an event is drawn: on an edge (`Arrow`, `DotArrow`) or under its container (`Text`, `BoldText`).
+#[derive(Debug, PartialEq, Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Mode {
     Arrow,
     DotArrow,
@@ -18,7 +12,32 @@ pub enum Mode {
     BoldText,
 }
 
+/// One rule as written in the YAML file. `pod` and `container` are anchored regexes; a rule needs at
+/// least one. `to` and `label` may use `$1`.. from `line`. No `to`: the label shows under the container.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Spec {
+    pod: Option<String>,
+    container: Option<String>,
+    line: String,
+    to: Option<String>,
+    label: String,
+    mode: Mode,
+}
+
+pub struct Rule {
+    pod: Option<Regex>,
+    container: Option<Regex>,
+    /// `container` as written, for `names`
+    container_src: Option<String>,
+    re: Regex,
+    to: Option<String>,
+    label: String,
+    mode: Mode,
+}
+
 /// Something worth showing: on the edge `from -> to`, or under `from` when `to` is None.
+/// `from` is the container the line came from.
 #[derive(Debug, PartialEq)]
 pub struct Event {
     pub from: String,
@@ -29,49 +48,62 @@ pub struct Event {
     pub mode: Mode,
 }
 
-/// One rule per line: `app regex | line regex | target app or - | label | mode`. `#` starts a comment.
-/// Target and label may use `$1`.. from the line regex. Mode: `arrow` or `dot-arrow` with a target,
-/// `text` or `bold-text` with `-`.
-// shortcut: fields split on " | ", so a regex can't contain " | " (use `|` without spaces)
+/// A YAML list of rules (see `Spec`).
 pub fn parse(src: &str) -> Result<Vec<Rule>> {
+    let specs: Vec<Spec> = serde_saphyr::from_str(src)?;
+    let anchored = |re: &Option<String>| re.as_ref().map(|re| Regex::new(&format!("^(?:{re})$"))).transpose();
     let mut rules = vec![];
-    for (n, line) in src.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
+    for (n, s) in specs.into_iter().enumerate() {
+        let ctx = || format!("rule {}", n + 1);
+        if s.pod.is_none() && s.container.is_none() {
+            bail!("rule {}: want pod or container", n + 1);
         }
-        let f: Vec<&str> = line.split(" | ").map(str::trim).collect();
-        let [app, re, to, label, mode] = f[..] else { bail!("rules line {}: want 5 fields, got {}", n + 1, f.len()) };
-        let mode = match (to, mode) {
-            ("-", "text") => Mode::Text,
-            ("-", "bold-text") => Mode::BoldText,
-            ("-", m) => bail!("rules line {}: mode {m:?} without a target, want text or bold-text", n + 1),
-            (_, "arrow") => Mode::Arrow,
-            (_, "dot-arrow") => Mode::DotArrow,
-            (_, m) => bail!("rules line {}: mode {m:?} with a target, want arrow or dot-arrow", n + 1),
-        };
-        let ctx = || format!("rules line {}", n + 1);
+        match (&s.to, s.mode) {
+            (None, Mode::Text | Mode::BoldText) | (Some(_), Mode::Arrow | Mode::DotArrow) => {}
+            (None, m) => bail!("rule {}: mode {m:?} needs `to`", n + 1),
+            (Some(_), m) => bail!("rule {}: mode {m:?} goes under the container, drop `to`", n + 1),
+        }
         rules.push(Rule {
-            app: Regex::new(&format!("^(?:{app})$")).with_context(ctx)?,
-            re: Regex::new(re).with_context(ctx)?,
-            to: (to != "-").then(|| to.into()),
-            label: label.into(),
-            mode,
+            pod: anchored(&s.pod).with_context(ctx)?,
+            container: anchored(&s.container).with_context(ctx)?,
+            container_src: s.container,
+            re: Regex::new(&s.line).with_context(ctx)?,
+            to: s.to,
+            label: s.label,
+            mode: s.mode,
         });
     }
     Ok(rules)
 }
 
+/// Every container the rules name outright, sources then targets, in rule order: their boxes show
+/// from the start. Regex containers (`agent-.*`) and `$1` targets show once a line names them.
+pub fn names(rules: &[Rule]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for r in rules {
+        // a plain container name (DNS label: letters, digits, `-`), not a regex like `agent-.*`
+        let src = r.container_src.as_ref().filter(|c| c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-'));
+        let to = r.to.as_ref().filter(|t| !t.contains('$'));
+        for n in [src, to].into_iter().flatten() {
+            if !out.contains(n) {
+                out.push(n.clone());
+            }
+        }
+    }
+    out
+}
+
 /// First matching rule wins.
-pub fn apply(rules: &[Rule], app: &str, line: &str) -> Option<Event> {
-    rules.iter().filter(|r| r.app.is_match(app)).find_map(|r| {
+pub fn apply(rules: &[Rule], pod: &str, container: &str, line: &str) -> Option<Event> {
+    let matches = |re: &Option<Regex>, s| re.as_ref().is_none_or(|re| re.is_match(s));
+    rules.iter().filter(|r| matches(&r.pod, pod) && matches(&r.container, container)).find_map(|r| {
         let caps = r.re.captures(line)?;
         let expand = |tpl: &str| {
             let mut s = String::new();
             caps.expand(tpl, &mut s);
             s
         };
-        Some(Event { from: app.into(), to: r.to.as_deref().map(expand), text: expand(&r.label), error: line.contains("ERROR"), mode: r.mode })
+        Some(Event { from: container.into(), to: r.to.as_deref().map(expand), text: expand(&r.label), error: line.contains("ERROR"), mode: r.mode })
     })
 }
 
@@ -81,23 +113,60 @@ mod tests {
 
     #[test]
     fn maps_lines() {
-        let rules = parse("# c\norders | charging order (\\d+) amount=(\\d+) | payments | charge $$$2 for #$1 | dot-arrow\norders | stored | - | ok | bold-text").unwrap();
-        let ev = apply(&rules, "orders", "INFO charging order 3 amount=21").unwrap();
+        let rules = parse(
+            r#"
+# c
+- container: orders
+  line: charging order (\d+) amount=(\d+)
+  to: payments
+  label: 'charge $$$2 for #$1' # quote values with ' #' or ': ', YAML reads them as comments or keys
+  mode: dot-arrow
+- container: orders
+  line: stored
+  label: ok
+  mode: bold-text
+"#,
+        )
+        .unwrap();
+        let ev = apply(&rules, "orders-1", "orders", "INFO charging order 3 amount=21").unwrap();
         assert_eq!(ev, Event { from: "orders".into(), to: Some("payments".into()), text: "charge $21 for #3".into(), error: false, mode: Mode::DotArrow });
-        let ev = apply(&rules, "orders", "order 3 stored").unwrap();
+        let ev = apply(&rules, "orders-1", "orders", "order 3 stored").unwrap();
         assert_eq!((ev.to, ev.mode), (None, Mode::BoldText));
-        assert!(apply(&rules, "gateway", "order 3 stored").is_none());
-        assert!(parse("a | b | c | d").is_err(), "mode is required");
-        assert!(parse("a | b | - | d | arrow").is_err(), "an arrow needs a target");
-        assert!(parse("a | b | c | d | text").is_err(), "text goes under the pod, not on an edge");
+        assert!(apply(&rules, "gateway-1", "gateway", "order 3 stored").is_none());
+        assert!(parse("- {container: a, line: b, to: c, label: d}").is_err(), "mode is required");
+        assert!(parse("- {line: b, label: d, mode: text}").is_err(), "pod or container is required");
+        assert!(parse("- {container: a, line: b, label: d, mode: arrow}").is_err(), "an arrow needs a target");
+        assert!(parse("- {container: a, line: b, to: c, label: d, mode: text}").is_err(), "text goes under the container");
+        assert!(parse("- {container: a, line: b, label: d, mode: text, colour: red}").is_err(), "typos are caught");
     }
 
     #[test]
-    fn app_regex_and_dynamic_target() {
-        let rules = parse("agent-.* | ask (\\S+) | agent-$1 | hi | arrow\napproval | sent to (\\S+) | $1 | req | arrow").unwrap();
-        assert!(apply(&rules, "agent-a", "ask b").is_some());
-        assert!(apply(&rules, "xagent-a", "ask b").is_none(), "app regex is anchored");
-        let ev = apply(&rules, "approval", "ERROR sent to agent-b").unwrap();
+    fn pod_and_container_selectors() {
+        let rules = parse(
+            r#"
+- {pod: 'agent-.*', container: main, line: 'ask (\S+)', to: 'agent-$1', label: hi, mode: arrow}
+- {pod: 'approval-.*', line: 'sent to (\S+)', to: $1, label: req, mode: arrow}
+"#,
+        )
+        .unwrap();
+        assert_eq!(apply(&rules, "agent-a-7f9", "main", "ask b").unwrap().from, "main", "boxes are containers");
+        assert!(apply(&rules, "agent-a-7f9", "sidecar", "ask b").is_none(), "both selectors must match");
+        assert!(apply(&rules, "xagent-a", "main", "ask b").is_none(), "pod regex is anchored");
+        let ev = apply(&rules, "approval-1", "anything", "ERROR sent to agent-b").unwrap();
         assert_eq!((ev.to.as_deref(), ev.error), (Some("agent-b"), true));
+    }
+
+    #[test]
+    fn names_literal_containers_and_targets() {
+        let rules = parse(
+            r#"
+- {container: fleet-controller, line: x, to: b, label: l, mode: arrow}
+- {container: 'agent-.*', line: x, to: c, label: l, mode: arrow}
+- {pod: p, line: 'x (\S+)', to: $1, label: l, mode: arrow}
+- {container: new, line: x, label: l, mode: text}
+"#,
+        )
+        .unwrap();
+        assert_eq!(names(&rules), ["fleet-controller", "b", "c", "new"]);
     }
 }

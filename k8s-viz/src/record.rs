@@ -1,5 +1,5 @@
 //! Every run records raw log lines to `recordings/<ns>-<unix secs>.tsv`, one per row:
-//! `<unix ms>\t<app>\t<line>`.
+//! `<unix ms>\t<pod>\t<container>\t<line>`.
 
 use std::fs::File;
 use std::io::{LineWriter, Write};
@@ -16,9 +16,9 @@ pub fn recorder(ns: &str) -> anyhow::Result<(Recorder, String)> {
 }
 
 /// Appends one line and returns the timestamp it was recorded with.
-pub fn record(rec: &Recorder, app: &str, line: &str) -> u64 {
+pub fn record(rec: &Recorder, pod: &str, container: &str, line: &str) -> u64 {
     let ts = now_ms();
-    if let Err(e) = writeln!(rec.lock().unwrap(), "{ts}\t{app}\t{line}") {
+    if let Err(e) = writeln!(rec.lock().unwrap(), "{ts}\t{pod}\t{container}\t{line}") {
         eprintln!("recording: {e}");
     }
     ts

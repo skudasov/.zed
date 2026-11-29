@@ -13,14 +13,18 @@ log source ──lines──▶ rules ──Event──▶ State ──Scene─�
  later: files)         from/to/label)    fading labels)
 ```
 
-- **Source**: live `kube` log streams, lines tagged with the pod's `app` label. Every run records the raw
-  lines to `recordings/<ns>-<unix secs>.tsv` (`<unix ms>\t<app>\t<line>`).
+- **Source**: live `kube` log streams, one per container; each box is a container name. Every live run
+  records the raw lines to `recordings/<ns>-<unix secs>.tsv` (`<unix ms>\t<pod>\t<container>\t<line>`).
+- **Replay**: `cargo run -- recordings/<file>.tsv rules/<demo>.yaml` loads a recording instead of a namespace,
+  shifted so its last line is now: scrub or play it as history, e.g. to try new rules without the cluster.
 - **Timeline**: the app keeps the whole session in memory in time order, so the picture at any moment can be
   redrawn. Bottom bar: play/stop, `live`, and a slider with a mark per event (red = error).
   Keys: j/k stop and step 1s back/forward, space play/stop, End = live. Colors and font follow Herdr's zed theme. A log pane shows the raw lines up to the cursor.
-- **Rules** (`rules/<demo>.txt`): `app regex | line regex | target app or - | label | mode`; target and label may use `$1..`; mode is `arrow` or `dot-arrow` with a target, `text` or `bold-text` with `-`;
-  lines containing `ERROR` render red. A match yields an
-  `Event { from, to?, text }`. Arrows (edges) are discovered from events. They are not declared up front.
+- **Rules** (`rules/<demo>.yaml`, format in its header): a list of `{pod?, container?, line, to?, label, mode}`;
+  pod and container select where a line comes from, `to` and `label` may use `$1..`; mode is `arrow` or
+  `dot-arrow` with `to`, `text` or `bold-text` without. Containers the rules name outright get boxes from the
+  start; lines containing `ERROR` render red. A match yields an `Event { from, to?, text }`, and arrows (edges)
+  appear once an event uses them.
 - **State**: the apps, edges and live labels it has seen, plus a layout. `State::scene()` produces flat
   drawing primitives (boxes, arrows, labels), so the renderer only paints and all logic stays testable without a window.
 - **Renderer**: gpui (`src/main.rs`): one `canvas` that paints the `Scene` every frame.

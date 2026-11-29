@@ -11,9 +11,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
 pub enum Msg {
-    Pod(String),
-    /// a raw log line, `ts` in unix ms
-    Line { ts: u64, app: String, line: String },
+    /// a container whose logs are being read
+    Container(String),
+    /// a raw log line, `ts` in unix ms; `app` is its container
+    Line { ts: u64, pod: String, app: String, line: String },
 }
 
 pub struct LogLine {
@@ -75,12 +76,16 @@ impl State {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
             Err(e) => return Err(e.into()),
         };
-        Ok(State {
+        let mut s = State {
             rules,
             pinned,
             layout_path: path,
             ..Default::default()
-        })
+        };
+        for n in rules::names(&s.rules) {
+            s.add_app(&n);
+        }
+        Ok(s)
     }
 
     /// The app whose box contains `p`, and `p` relative to that box's center.
@@ -107,12 +112,12 @@ impl State {
     }
 
     pub fn apply(&mut self, msg: Msg) {
-        let (ts, app, line) = match msg {
-            Msg::Pod(a) => return self.add_app(&a),
-            Msg::Line { ts, app, line } => (ts, app, line),
+        let (ts, pod, app, line) = match msg {
+            Msg::Container(a) => return self.add_app(&a),
+            Msg::Line { ts, pod, app, line } => (ts, pod, app, line),
         };
         self.add_app(&app);
-        let ev = rules::apply(&self.rules, &app, &line);
+        let ev = rules::apply(&self.rules, &pod, &app, &line);
         // streams from different pods can arrive slightly out of order
         let i = self.lines.partition_point(|l| l.ts <= ts);
         self.lines.insert(i, LogLine { ts, app, text: line, matched: ev.is_some() });
@@ -233,16 +238,21 @@ fn dir(p: Pt, q: Pt) -> Pt {
     [(q[0] - p[0]) / len, (q[1] - p[1]) / len]
 }
 
-/// `<namespace> <rules.txt>`: streams the namespace's logs (recording them) in a background thread.
-/// The returned state remembers box positions in `<rules file>.layout.json`.
+/// `<namespace> <rules.yaml>`: streams the namespace's container logs (recording them) in a background thread.
+/// `<recording.tsv> <rules.yaml>`: replays a recording instead. The returned state remembers box
+/// positions in `<rules file>.layout.json`.
 pub fn start() -> anyhow::Result<(mpsc::Receiver<Msg>, State)> {
     let mut args = std::env::args().skip(1);
     let (Some(src), Some(rules_path)) = (args.next(), args.next()) else {
-        anyhow::bail!("usage: <bin> <namespace> <rules.txt>")
+        anyhow::bail!("usage: <bin> <namespace or recording.tsv> <rules.yaml>")
     };
     let rules = Arc::new(rules::parse(&std::fs::read_to_string(&rules_path)?)?);
     let state = State::load(PathBuf::from(&rules_path).with_extension("layout.json"), rules)?;
     let (tx, rx) = mpsc::channel();
+    if src.ends_with(".tsv") {
+        replay(&std::fs::read_to_string(&src)?, record::now_ms(), &tx)?;
+        return Ok((rx, state));
+    }
     let (rec, rec_path) = record::recorder(&src)?;
     eprintln!("recording to {rec_path}");
     let rt = tokio::runtime::Runtime::new()?;
@@ -257,35 +267,55 @@ pub fn start() -> anyhow::Result<(mpsc::Receiver<Msg>, State)> {
     Ok((rx, state))
 }
 
+/// Sends every row of a recording at once, shifted so its last line happened at `now`: the whole
+/// recording is history to scrub or play, and the app runs as it does live.
+fn replay(tsv: &str, now: u64, tx: &mpsc::Sender<Msg>) -> anyhow::Result<()> {
+    let mut rows = vec![];
+    for (n, row) in tsv.lines().enumerate() {
+        let mut f = row.splitn(4, '\t');
+        let (Some(ts), Some(pod), Some(app), Some(line)) = (f.next().and_then(|t| t.parse::<u64>().ok()), f.next(), f.next(), f.next()) else {
+            anyhow::bail!("recording line {}: want <unix ms>\\t<pod>\\t<container>\\t<line>", n + 1)
+        };
+        rows.push((ts, pod, app, line));
+    }
+    let shift = now.saturating_sub(rows.iter().map(|r| r.0).max().unwrap_or(now));
+    for (ts, pod, app, line) in rows {
+        tx.send(Msg::Line { ts: ts + shift, pod: pod.into(), app: app.into(), line: line.into() })?;
+    }
+    Ok(())
+}
+
+/// One log stream per container, named by the container: that's the box and what rules match.
 async fn watch(ns: String, rec: record::Recorder, tx: mpsc::Sender<Msg>) -> anyhow::Result<()> {
     let pods: Api<Pod> = Api::namespaced(kube::Client::try_default().await?, &ns);
     // shortcut: pods listed once at startup, restarted/new pods are missed; use kube::runtime::watcher when needed
     for pod in pods.list(&ListParams::default()).await? {
-        let (Some(name), Some(app)) = (
-            pod.metadata.name,
-            pod.metadata.labels.and_then(|l| l.get("app").cloned()),
-        ) else {
+        let (Some(name), Some(spec)) = (pod.metadata.name, pod.spec) else {
             continue;
         };
-        tx.send(Msg::Pod(app.clone()))?;
-        let (pods, rec, tx) = (pods.clone(), rec.clone(), tx.clone());
-        tokio::spawn(async move {
+        for c in spec.containers.into_iter().map(|c| c.name) {
+            let app = c.clone();
+            tx.send(Msg::Container(app.clone()))?;
+            let (pods, rec, tx, name) = (pods.clone(), rec.clone(), tx.clone(), name.clone());
             let lp = LogParams {
+                container: Some(c),
                 follow: true,
                 tail_lines: Some(0),
                 ..Default::default()
             };
-            let res: anyhow::Result<()> = async {
-                let mut lines = pods.log_stream(&name, &lp).await?.lines();
-                while let Some(line) = lines.try_next().await? {
-                    let ts = record::record(&rec, &app, &line);
-                    tx.send(Msg::Line { ts, app: app.clone(), line })?;
+            tokio::spawn(async move {
+                let res: anyhow::Result<()> = async {
+                    let mut lines = pods.log_stream(&name, &lp).await?.lines();
+                    while let Some(line) = lines.try_next().await? {
+                        let ts = record::record(&rec, &name, &app, &line);
+                        tx.send(Msg::Line { ts, pod: name.clone(), app: app.clone(), line })?;
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-            .await;
-            eprintln!("log stream {name} ended: {res:?}");
-        });
+                .await;
+                eprintln!("log stream {name}/{app} ended: {res:?}");
+            });
+        }
     }
     Ok(())
 }
@@ -298,23 +328,37 @@ mod tests {
     fn drag_and_persist() {
         let path = std::env::temp_dir().join(format!("k8s-viz-test-{}.json", std::process::id()));
         let mut s = State::load(path.clone(), Default::default()).unwrap();
-        s.apply(Msg::Pod("a".into()));
+        s.apply(Msg::Container("a".into()));
         let c = s.scene(800.0, 600.0, 0).boxes[0].0;
         assert_eq!(s.hit([c[0] + 10.0, c[1]]), Some(("a".into(), [10.0, 0.0])));
         assert_eq!(s.hit([c[0] + POD_SIZE[0], c[1]]), None);
         s.place("a", [100.0, 50.0]);
         s.save().unwrap();
         let mut s2 = State::load(path.clone(), Default::default()).unwrap();
-        s2.apply(Msg::Pod("a".into()));
+        s2.apply(Msg::Container("a".into()));
         assert_eq!(s2.scene(800.0, 600.0, 0).boxes[0].0, [100.0, 50.0]);
         std::fs::remove_file(path).unwrap();
     }
 
     #[test]
+    fn replay_ends_at_now() {
+        let (tx, rx) = mpsc::channel();
+        replay("1000\tp1\ta\tfirst\n3000\tp2\tb\tsecond\twith tab\n", 10_000, &tx).unwrap();
+        let got: Vec<_> = rx.try_iter().map(|m| match m {
+            Msg::Line { ts, app, line, .. } => (ts, app, line),
+            Msg::Container(_) => unreachable!(),
+        }).collect();
+        assert_eq!(got, [(8000, "a".into(), "first".into()), (10_000, "b".into(), "second\twith tab".into())]);
+        assert!(replay("not a row\n", 0, &tx).is_err());
+    }
+
+    #[test]
     fn scene_at_any_time() {
-        let rules = Arc::new(rules::parse("a | call (\\d) | b | c$1 | arrow").unwrap());
+        let rules = Arc::new(rules::parse(r"- {container: a, line: 'call (\d)', to: b, label: c$1, mode: arrow}").unwrap());
         let mut s = State::load(std::env::temp_dir().join("k8s-viz-unused.json"), rules).unwrap();
-        let line = |ts, l: &str| Msg::Line { ts, app: "a".into(), line: l.into() };
+        let names = |sc: Scene| sc.boxes.into_iter().map(|b| b.1).collect::<Vec<_>>();
+        assert_eq!(names(s.scene(800.0, 600.0, 0)), ["a", "b"], "named in the rules: boxes before any line");
+        let line = |ts, l: &str| Msg::Line { ts, pod: "a-1".into(), app: "a".into(), line: l.into() };
         // out of order on purpose
         s.apply(line(5000, "call 2"));
         s.apply(line(1000, "call 1"));

@@ -4,7 +4,7 @@ up:
 	kubectl -n fleet rollout status deploy --timeout=120s
 
 run:
-	cargo run -- fleet rules/fleet.txt
+	cargo run -- fleet rules/fleet.yaml
 
 down:
 	kind delete cluster --name k8s-viz
