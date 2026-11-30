@@ -41,7 +41,10 @@ log sources ──lines──▶ rules ──Event──▶ State ──Scene─
   `text` or `bold-text` without. Containers the rules name outright get boxes from the start, and
   containers their `pod`/`container` selectors match are watched; everything else is ignored. Lines
   containing `ERROR` render red. A match yields an `Event { from, to?, text }`, and arrows (edges) appear
-  once an event uses them.
+  once an event uses them. Labels may carry short identity tags: `<app>@<deploy-hash>` for the
+  deployment, `wf <temporal-id>` for the workflow (child workers show the parent RunID),
+  `spec <hash>` for the signed specification, `spec <hash> = <digest>` for the OCI bundle a cell
+  built, and `dep-<id>` for the agent deployment. The raw log pane always has the full values.
 - **State**: the apps, edges, live labels, pinned boxes and groups it has seen. `State::scene()` produces flat
   drawing primitives (groups, boxes, arrows, labels), so the renderer only paints and all logic stays testable without a window.
 - **Renderer**: gpui (`src/main.rs`): one `canvas` that paints the `Scene` every frame.
@@ -52,4 +55,7 @@ log sources ──lines──▶ rules ──Event──▶ State ──Scene─
 - Watch pods instead of listing them once, so restarts and scale-ups show up.
 - Open an old recording in the app.
 - Correlate events by id (e.g. order #N) to trace one request across services.
+- A persistent per-deployment inspector (pipeline, workflow/run ids, approval ids, spec hashes,
+  bundle digests, cells) instead of only the fading labels; the approval UUID is the missing link
+  in today's logs (the agent logs it, the control plane does not).
 - Rule options: colour/severity, counters on edges instead of labels.

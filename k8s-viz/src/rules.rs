@@ -294,4 +294,29 @@ rules:
         assert_eq!(parsed.presets["k8s-agents"], ["agents:kind-nextops-agent-*"]);
         assert_eq!(parsed.presets["noop-agents"], ["docker-agents:nextops-agent-cell-"]);
     }
+
+    #[test]
+    fn fleet_rules_label_the_identity_of_a_deployment() {
+        let rules = parse(include_str!("../rules/fleet-real.yml")).unwrap();
+        let started = r#"{"level":"INFO","msg":"workflow started","pipeline_name":"bcm-vault-deploy-a8244068c2db","execution_id":"e20046e9-d021-4ec5-a0c9-61bba6058cd9","run_id":"01a22c32-ef08-7527-ac82-8fabd8518776"}"#;
+        let ev = apply(&rules, "pipeline-service-1", "pipeline-service", started).unwrap();
+        assert_eq!((ev.to.as_deref(), ev.text.as_str()), (Some("pipeline"), "bcm-vault@a8244068 wf e20046e9-d021"));
+
+        let approved = r#"{"msg":"workflow received approval list","WorkflowID":"01a22c32-ef08-7527-ac82-8fabd8518776_35","pipeline_id":"bcm-vault-deploy-a8244068c2db","approvals":2}"#;
+        let ev = apply(&rules, "approval-1", "approval", approved).unwrap();
+        assert_eq!(ev.text, "bcm-vault@a8244068 2 approvals wf 01a22c32-ef08");
+
+        let applied = r#"{"msg":"resource applied","target":"cell-ce8c33c3a708f2a1","resource":"fluxbundle/flux-system/bcm-vault"}"#;
+        let ev = apply(&rules, "deployment-1", "deployment", applied).unwrap();
+        assert_eq!(ev.text, "bcm-vault ce8c33 applied");
+
+        let agent = "nextops-agent-cell-ce8c33c3a708f2a1";
+        let signed = r#"{"msg":"noop: signed bundle is in the registry","agent":"cell-ce8c33c3a708f2a1","specification_hash":"sha256:b2ca5c3f97d78f63","digest":"sha256:71663033a1a2031b"}"#;
+        let ev = apply(&rules, agent, agent, signed).unwrap();
+        assert_eq!(ev.text, "spec b2ca5c3f = 71663033");
+
+        let approve = r#"{"msg":"request completed","method":"POST","path":"/api/approvals/2d4eb82b-1169-458d-936e-313079398154/approve","status":204}"#;
+        let ev = apply(&rules, agent, agent, approve).unwrap();
+        assert_eq!(ev.text, "approved 2d4eb82b");
+    }
 }
