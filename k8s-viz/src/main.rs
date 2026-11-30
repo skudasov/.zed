@@ -26,6 +26,8 @@ struct Viz {
     /// camera: screen-space offset and scale of the graph
     pan: Pt,
     zoom: f32,
+    /// stop applying incoming events (the raw recording continues)
+    paused: bool,
     /// dragging the timeline knob
     scrub: bool,
     /// graph and timeline bounds from the last paint, to turn window coords into their coords
@@ -357,7 +359,9 @@ fn button(
 impl Render for Viz {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         while let Ok(msg) = self.rx.try_recv() {
-            self.state.apply(msg);
+            if !self.paused {
+                self.state.apply(msg);
+            }
         }
         let now = now_ms();
         let span = (self.state.first_ts().unwrap_or(now), now);
@@ -400,7 +404,9 @@ impl Render for Viz {
         let (graph, timeline) = (self.graph.clone(), self.timeline.clone());
         let (zoom, pan) = (self.zoom, self.pan);
         let p = &self.player;
-        let status = if p.mode == Mode::Live {
+        let status = if self.paused {
+            "PAUSED".to_string()
+        } else if p.mode == Mode::Live {
             "LIVE".to_string()
         } else {
             format!("{:+.1}s", (t as f64 - span.1 as f64) / 1000.0)
@@ -480,6 +486,12 @@ impl Render for Viz {
                         |v| v.player.toggle(),
                     ))
                     .child(button("live", "live", cx, |v| v.player.go_live()))
+                    .child(button(
+                        "events",
+                        if self.paused { "resume events" } else { "stop events" },
+                        cx,
+                        |v| v.paused = !v.paused,
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -572,6 +584,7 @@ fn main() -> anyhow::Result<()> {
                     group_resize: None,
                     pan: [0.0, 0.0],
                     zoom: 1.0,
+                    paused: false,
                     scrub: false,
                     graph: Rc::new(Cell::new(b)),
                     timeline: Default::default(),

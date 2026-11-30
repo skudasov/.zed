@@ -96,20 +96,24 @@ fn expand_sources(sources: Vec<Source>) -> anyhow::Result<Vec<Source>> {
                 }
             }
             Source::DockerAgents { prefix } => {
-                let output = Command::new("docker").args(["ps", "--format", "{{.Names}}"]).output()?;
+                let output = Command::new("docker").args(["ps", "--format", "{{.Names}}\t{{.CreatedAt}}"]).output()?;
                 if !output.status.success() {
                     bail!("docker ps failed: {}", String::from_utf8_lossy(&output.stderr).trim());
                 }
-                let mut names: Vec<String> = String::from_utf8_lossy(&output.stdout)
+                let mut agents: Vec<(String, String)> = String::from_utf8_lossy(&output.stdout)
                     .lines()
-                    .filter(|name| name.strip_prefix(&prefix).is_some_and(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit())))
-                    .map(str::to_string)
+                    .filter_map(|line| {
+                        let (name, created) = line.split_once('\t')?;
+                        name.strip_prefix(&prefix)
+                            .is_some_and(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit()))
+                            .then(|| (name.to_string(), created.to_string()))
+                    })
                     .collect();
-                names.sort();
-                if names.is_empty() {
+                agents.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+                if agents.is_empty() {
                     bail!("no docker containers match {prefix:?} with a hex cell id");
                 }
-                for (i, container) in names.into_iter().enumerate() {
+                for (i, (container, _)) in agents.into_iter().enumerate() {
                     out.push(Source::Docker(DockerSource { container, box_name: format!("cell-{}", i + 1) }));
                 }
             }

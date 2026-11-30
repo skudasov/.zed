@@ -31,8 +31,10 @@ log sources ──lines──▶ rules ──Event──▶ State ──Scene─
 - **Timeline**: the app keeps the whole session in memory in time order, so the picture at any moment can be
   redrawn. Bottom bar: play/stop, `live`, and a slider with a mark per event (red = error).
   Keys: j/k stop and step 1s back/forward, J/K step 50ms, space play/stop, End = live, +/- zoom,
-  0 resets the camera. Scroll pans; Cmd/Ctrl-scroll zooms at the pointer. Colors and font follow
-  Herdr's zed theme. A log pane shows the raw lines up to the cursor.
+  0 resets the camera. Scroll pans; Cmd/Ctrl-scroll zooms at the pointer. `stop events` pauses
+  applying incoming lines while the raw recording continues; `resume events` starts applying new
+  lines again. Colors and font follow Herdr's zed theme. A log pane shows the raw lines up to the
+  cursor.
 - **Rules** (`rules/<demo>.yml`, format in its header): a `sources:` list plus a `rules:` list of
   `{pod?, container?, line, to?, label, mode}` (a bare rule list still works). Pod and container select
   where a line comes from, `to` and `label` may use `$1..`; mode is `arrow` or `dot-arrow` with `to`,
