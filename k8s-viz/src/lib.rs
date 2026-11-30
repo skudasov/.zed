@@ -621,7 +621,7 @@ fn dir(p: Pt, q: Pt) -> Pt {
 ///   agents:<context-pattern>          (one cell-N box per matching context)
 /// The returned state remembers box positions, groups and camera in the rules file's managed
 /// `layout:`/`groups:`/`view:` block.
-pub fn start() -> anyhow::Result<(mpsc::Receiver<Msg>, State, Option<u64>)> {
+pub fn start() -> anyhow::Result<(mpsc::Receiver<Msg>, State, Option<(u64, u64)>)> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut preset = None;
     let mut positional = vec![];
@@ -740,7 +740,8 @@ fn sanitize(s: &str) -> String {
 /// recording is history to scrub or play, and the app runs as it does live. A renamed box is
 /// recorded as `<container>@<box>` in the container column; old rows have just `<container>`.
 /// Returns the shifted timestamp of the first row, so replay can open at the start.
-fn replay(tsv: &str, now: u64, tx: &mpsc::Sender<Msg>) -> anyhow::Result<Option<u64>> {
+/// Returns the shifted first and last timestamps, so replay has a fixed timeline span.
+fn replay(tsv: &str, now: u64, tx: &mpsc::Sender<Msg>) -> anyhow::Result<Option<(u64, u64)>> {
     let mut rows = vec![];
     for (n, row) in tsv.lines().enumerate() {
         let mut f = row.splitn(4, '\t');
@@ -756,7 +757,8 @@ fn replay(tsv: &str, now: u64, tx: &mpsc::Sender<Msg>) -> anyhow::Result<Option<
         rows.push((ts, pod, container, app, line));
     }
     let first = rows.iter().map(|r| r.0).min();
-    let shift = now.saturating_sub(rows.iter().map(|r| r.0).max().unwrap_or(now));
+    let last = rows.iter().map(|r| r.0).max();
+    let shift = now.saturating_sub(last.unwrap_or(now));
     for (ts, pod, container, app, line) in rows {
         tx.send(Msg::Line {
             ts: ts + shift,
@@ -766,7 +768,7 @@ fn replay(tsv: &str, now: u64, tx: &mpsc::Sender<Msg>) -> anyhow::Result<Option<
             line: line.into(),
         })?;
     }
-    Ok(first.map(|ts| ts + shift))
+    Ok(first.zip(last).map(|(a, b)| (a + shift, b + shift)))
 }
 
 /// One log stream per container a rule selects, named by the container. A source may limit the
@@ -977,7 +979,7 @@ mod tests {
     fn replay_ends_at_now() {
         let (tx, rx) = mpsc::channel();
         let first = replay("1000\tp1\ta\tfirst\n3000\tp2\tb\tsecond\twith tab\n", 10_000, &tx).unwrap();
-        assert_eq!(first, Some(8000), "replay returns the first shifted timestamp");
+        assert_eq!(first, Some((8000, 10_000)), "replay returns the shifted first and last timestamps");
         let got: Vec<_> = rx.try_iter().map(|m| match m {
             Msg::Line { ts, app, line, .. } => (ts, app, line),
             Msg::Container(_) => unreachable!(),

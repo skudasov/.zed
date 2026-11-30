@@ -30,14 +30,13 @@ struct Viz {
     /// camera: screen-space offset and scale of the graph
     pan: Pt,
     zoom: f32,
-    /// stop applying incoming events (the raw recording continues)
-    paused: bool,
-    /// timeline end frozen when events are stopped
+    /// replay uses a fixed first..last span; live mode follows the wall clock
+    replay_span: Option<(u64, u64)>,
+    /// Some: incoming events are dropped and the timeline is frozen at this time
     paused_at: Option<u64>,
     /// regex filter for the log pane, and the compiled form (None when empty/invalid)
     log_filter: String,
     log_filter_re: Option<Regex>,
-    log_filter_invalid: bool,
     /// typing into the filter field
     log_editing: bool,
     /// how many matching lines are skipped from the newest end
@@ -97,6 +96,30 @@ impl Viz {
         self.player.seek(self.player.cursor + ms);
     }
 
+    /// One button for both modes. Live: stop/resume events (resume jumps to now). Replay:
+    /// stop/play the timeline; play at the end restarts from the first line.
+    fn toggle_play(&mut self) {
+        if self.replay_span.is_some() {
+            if self.player.mode == Mode::Playing {
+                self.player.toggle();
+            } else {
+                self.player.play();
+            }
+        } else if self.paused_at.take().is_some() {
+            self.player.go_live();
+        } else {
+            self.paused_at = Some(self.player.now());
+        }
+    }
+
+    fn playing(&self) -> bool {
+        if self.replay_span.is_some() {
+            self.player.mode == Mode::Playing
+        } else {
+            self.paused_at.is_none()
+        }
+    }
+
     /// j/k: step 50ms back/forward; J/K: step 1s; space play/stop, end = live, / filters logs
     fn key(&mut self, ev: &KeyDownEvent) {
         if self.log_editing {
@@ -124,8 +147,11 @@ impl Viz {
             ("k", false) => self.step(50.0),
             ("j", true) => self.step(-1000.0),
             ("k", true) => self.step(1000.0),
-            ("space", _) => self.player.toggle(),
-            ("end", _) => self.player.go_live(),
+            ("space", _) => self.toggle_play(),
+            ("end", _) => {
+                self.paused_at = None;
+                self.player.go_live();
+            }
             ("/", _) => self.log_editing = true,
             ("+", _) | ("=", _) => self.zoom_center(1.25),
             ("-", _) => self.zoom_center(0.8),
@@ -146,7 +172,6 @@ impl Viz {
         } else {
             Regex::new(&self.log_filter).ok()
         };
-        self.log_filter_invalid = !self.log_filter.is_empty() && self.log_filter_re.is_none();
     }
 
     /// Scroll the log pane; positive `dy` (wheel down) moves toward newer lines.
@@ -452,17 +477,28 @@ fn button(
 impl Render for Viz {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         while let Ok(msg) = self.rx.try_recv() {
-            if !self.paused {
+            if self.paused_at.is_none() {
                 self.state.apply(msg);
             }
         }
         let now = now_ms();
-        let end = self.paused_at.unwrap_or(now);
-        let span = (self.state.first_ts().unwrap_or(now), end);
-        self.player
-            .tick(self.last_frame.elapsed().as_secs_f64() * 1000.0, span);
+        let (span, paused) = if let Some((first, last)) = self.replay_span {
+            ((first, last), false)
+        } else {
+            let paused = self.paused_at.is_some();
+            let end = self.paused_at.unwrap_or(now);
+            ((self.state.first_ts().unwrap_or(now), end), paused)
+        };
+        if !paused {
+            self.player
+                .tick(self.last_frame.elapsed().as_secs_f64() * 1000.0, span);
+        }
         self.last_frame = Instant::now();
-        let t = self.player.now();
+        let t = if self.replay_span.is_some() {
+            self.player.now()
+        } else {
+            self.paused_at.unwrap_or(self.player.now())
+        };
 
         let g = self.graph.get().size;
         let scene = self.state.scene(f32::from(g.width), f32::from(g.height), t);
@@ -494,31 +530,33 @@ impl Render for Viz {
         let (graph, timeline) = (self.graph.clone(), self.timeline.clone());
         let (zoom, pan) = (self.zoom, self.pan);
         let p = &self.player;
-        let status = if self.paused {
+        let status = if paused {
             "PAUSED".to_string()
         } else if p.mode == Mode::Live {
             "LIVE".to_string()
         } else {
             format!("{:+.1}s", (t as f64 - span.1 as f64) / 1000.0)
         };
+        let filter_invalid = !self.log_filter.is_empty() && self.log_filter_re.is_none();
         let filter_text = if self.log_filter.is_empty() {
             if self.log_editing {
                 "filter: |".to_string()
             } else {
                 "filter: none  (click or press /)".to_string()
             }
-        } else if self.log_filter_invalid {
+        } else if filter_invalid {
             format!("filter: {}  [invalid regex]", self.log_filter)
         } else {
             format!("filter: {}{}", self.log_filter, if self.log_editing { "|" } else { "" })
         };
-        let filter_color = if self.log_filter_invalid {
+        let filter_color = if filter_invalid {
             herdr::RED
         } else if self.log_editing {
             herdr::YELLOW
         } else {
             herdr::DIM
         };
+        let playing = self.playing();
         div()
             .size_full()
             .flex()
@@ -614,19 +652,9 @@ impl Render for Viz {
                     .border_color(rgb(herdr::BORDER))
                     .child(button(
                         "play",
-                        if p.mode == Mode::Stopped { "play" } else { "stop" },
+                        if playing { "stop" } else { "play" },
                         cx,
-                        |v| v.player.toggle(),
-                    ))
-                    .child(button("live", "live", cx, |v| v.player.go_live()))
-                    .child(button(
-                        "events",
-                        if self.paused { "resume events" } else { "stop events" },
-                        cx,
-                        |v| {
-                            v.paused = !v.paused;
-                            v.paused_at = v.paused.then(|| v.player.now());
-                        },
+                        |v| v.toggle_play(),
                     ))
                     .child(
                         div()
@@ -690,7 +718,7 @@ impl Render for Viz {
 }
 
 fn main() -> anyhow::Result<()> {
-    let (rx, state, replay_at) = k8s_viz::start()?;
+    let (rx, state, replay_span) = k8s_viz::start()?;
     let (pan, zoom) = state.camera();
     Application::new().run(move |cx| {
         let display = cx.primary_display().map(|d| d.bounds()).unwrap_or_default();
@@ -719,18 +747,17 @@ fn main() -> anyhow::Result<()> {
                 Viz {
                     rx,
                     state,
-                    player: replay_at.map_or_else(Player::default, Player::at),
+                    player: replay_span.map_or_else(Player::default, |(first, _)| Player::at(first)),
                     last_frame: Instant::now(),
                     drag: None,
                     group_drag: None,
                     group_resize: None,
                     pan,
                     zoom,
-                    paused: false,
+                    replay_span,
                     paused_at: None,
                     log_filter: String::new(),
                     log_filter_re: None,
-                    log_filter_invalid: false,
                     log_editing: false,
                     log_scroll: 0,
                     scrub: false,

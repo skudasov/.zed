@@ -60,6 +60,14 @@ impl Player {
         self.mode = if self.mode == Mode::Stopped { Mode::Playing } else { Mode::Stopped };
     }
 
+    /// Starts playing from the cursor; pressing play at the end replays from the start.
+    pub fn play(&mut self) {
+        if self.cursor >= self.span.1 as f64 {
+            self.cursor = self.span.0 as f64;
+        }
+        self.mode = Mode::Playing;
+    }
+
     pub fn go_live(&mut self) {
         self.mode = Mode::Live;
     }
@@ -73,6 +81,18 @@ mod tests {
     fn replay_opens_stopped_at_the_first_line() {
         let p = Player::at(1234);
         assert_eq!((p.now(), p.mode), (1234, Mode::Stopped));
+    }
+
+    #[test]
+    fn play_restarts_at_the_end() {
+        let mut p = Player::at(1000);
+        p.tick(0.0, (1000, 2000));
+        p.play();
+        assert_eq!(p.mode, Mode::Playing);
+        p.tick(2000.0, (1000, 2000));
+        assert_eq!(p.mode, Mode::Live);
+        p.play();
+        assert_eq!((p.now(), p.mode), (1000, Mode::Playing));
     }
 
     #[test]
