@@ -11,6 +11,19 @@ pub struct Group {
     pub rect: [f32; 4],
 }
 
+/// Camera saved in the rules file, so pan/zoom survive a restart.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct View {
+    pub pan: [f32; 2],
+    pub zoom: f32,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View { pan: [0.0, 0.0], zoom: 1.0 }
+    }
+}
+
 /// How an event is drawn: on an edge (`Arrow`, `DotArrow`) or under its container (`Text`, `BoldText`).
 #[derive(Debug, PartialEq, Clone, Copy, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -89,12 +102,15 @@ struct Document {
     /// how long an event label stays on screen, in ms
     #[serde(default)]
     event_ttl_ms: Option<u64>,
-    /// box centers embedded in the rules file; sidecar `.layout.json` wins when present
+    /// box centers in the rules file
     #[serde(default)]
     layout: HashMap<String, [f32; 2]>,
-    /// group rectangles embedded in the rules file; sidecar `.groups.json` wins when present
+    /// group rectangles embedded in the rules file
     #[serde(default)]
     groups: Vec<Group>,
+    /// camera embedded in the rules file
+    #[serde(default)]
+    view: View,
     #[serde(default)]
     sources: Sources,
     rules: Vec<Spec>,
@@ -112,6 +128,7 @@ pub struct Parsed {
     pub event_ttl_ms: Option<u64>,
     pub layout: HashMap<String, [f32; 2]>,
     pub groups: Vec<Group>,
+    pub view: View,
     pub presets: BTreeMap<String, Vec<String>>,
     pub rules: Vec<Rule>,
 }
@@ -124,6 +141,7 @@ pub fn parse_with_sources(src: &str) -> Result<Parsed> {
             event_ttl_ms: None,
             layout: HashMap::new(),
             groups: vec![],
+            view: View::default(),
             presets: BTreeMap::new(),
             rules: compile(specs)?,
         }),
@@ -132,6 +150,7 @@ pub fn parse_with_sources(src: &str) -> Result<Parsed> {
             event_ttl_ms: doc.event_ttl_ms,
             layout: doc.layout,
             groups: doc.groups,
+            view: doc.view,
             presets: doc.sources.into_presets(),
             rules: compile(doc.rules)?,
         }),
@@ -318,6 +337,9 @@ layout:
   a: [1, 2]
 groups:
   - {name: g, rect: [0, 0, 10, 10]}
+view:
+  pan: [3, 4]
+  zoom: 1.5
 sources:
   k8s-agents:
     - agents:kind-nextops-agent-*
@@ -332,6 +354,7 @@ rules:
         assert_eq!(parsed.event_ttl_ms, Some(750));
         assert_eq!(parsed.layout["a"], [1.0, 2.0]);
         assert_eq!(parsed.groups, [Group { name: "g".into(), rect: [0.0, 0.0, 10.0, 10.0] }]);
+        assert_eq!(parsed.view, View { pan: [3.0, 4.0], zoom: 1.5 });
         assert_eq!(parsed.presets["k8s-agents"], ["agents:kind-nextops-agent-*"]);
         assert_eq!(parsed.presets["noop-agents"], ["docker-agents:nextops-agent-cell-"]);
     }

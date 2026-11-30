@@ -32,6 +32,8 @@ struct Viz {
     zoom: f32,
     /// stop applying incoming events (the raw recording continues)
     paused: bool,
+    /// timeline end frozen when events are stopped
+    paused_at: Option<u64>,
     /// regex filter for the log pane, and the compiled form (None when empty/invalid)
     log_filter: String,
     log_filter_re: Option<Regex>,
@@ -455,7 +457,8 @@ impl Render for Viz {
             }
         }
         let now = now_ms();
-        let span = (self.state.first_ts().unwrap_or(now), now);
+        let end = self.paused_at.unwrap_or(now);
+        let span = (self.state.first_ts().unwrap_or(now), end);
         self.player
             .tick(self.last_frame.elapsed().as_secs_f64() * 1000.0, span);
         self.last_frame = Instant::now();
@@ -620,7 +623,10 @@ impl Render for Viz {
                         "events",
                         if self.paused { "resume events" } else { "stop events" },
                         cx,
-                        |v| v.paused = !v.paused,
+                        |v| {
+                            v.paused = !v.paused;
+                            v.paused_at = v.paused.then(|| v.player.now());
+                        },
                     ))
                     .child(
                         div()
@@ -721,6 +727,7 @@ fn main() -> anyhow::Result<()> {
                     pan,
                     zoom,
                     paused: false,
+                    paused_at: None,
                     log_filter: String::new(),
                     log_filter_re: None,
                     log_filter_invalid: false,

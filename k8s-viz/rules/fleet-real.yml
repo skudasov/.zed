@@ -16,8 +16,8 @@
 #   `spec b2ca5c3f = 71663033`  spec hash and the OCI bundle digest the cell built/signed
 #   `dep-ef734240`        agent deployment id (`bcm-vault dep-ef734240` also names the resource)
 # Full ids are always in the raw log pane; the suffixes above are shortened for the labels.
-# The tool creates one labelled rectangle per source (saved to fleet-real.groups.json); drag the body
-# to move it, drag the bottom-right handle to resize it, and edit the JSON to rename the contexts.
+# The tool creates one labelled rectangle per source (saved in the managed settings block below);
+# drag the body to move it, drag the bottom-right handle to resize it.
 #
 # The last block is the agent-cell close-up. It works in the multi-source run above and also alone:
 #   kubectl config use-context kind-nextops-agent-cell-<cell>
@@ -28,23 +28,22 @@
 default: noop-agents
 # How long an event label stays on screen, in milliseconds.
 event_ttl_ms: 1500
-# Box centers and group rectangles travel with the rules file, so this file plus a .tsv is
-# enough to replay. A local <rules>.layout.json / <rules>.groups.json still wins when present
-# (dragging and resizing save there).
+# >>> k8s-viz settings
+# Box centers, group rectangles and camera; rewritten on drag/resize/zoom.
 layout:
-  approval: [713.3801, 413.88654]
-  bundle-packager: [-206.0282, 588.65436]
-  cell-1: [1154.2177, -228.37631]
-  cell-2: [1531.2925, 46.194946]
-  cell-3: [1132.3016, 306.63916]
-  cell-4: [1547.2433, 597.10425]
-  cell-5: [2220.8096, 231.76187]
-  deployment: [719.7968, 215.79991]
-  fleet-inventory: [-176.52858, 124.35684]
-  pipeline: [206.46089, 131.33882]
-  pipeline-service: [438.30865, -172.34853]
-  sap-service: [210.67738, 599.37476]
-  state-management-service: [904.0785, -165.3444]
+  "approval": [713.3801, 413.88654]
+  "bundle-packager": [-206.0282, 588.65436]
+  "cell-1": [1154.2177, -228.37631]
+  "cell-2": [1531.2925, 46.194946]
+  "cell-3": [1132.3016, 306.63916]
+  "cell-4": [1547.2433, 597.10425]
+  "cell-5": [2220.8096, 231.76187]
+  "deployment": [719.7968, 215.79991]
+  "fleet-inventory": [-176.52858, 124.35684]
+  "pipeline": [206.46089, 131.33882]
+  "pipeline-service": [438.30865, -172.34853]
+  "sap-service": [210.67738, 599.37476]
+  "state-management-service": [904.0785, -165.3444]
 groups:
   - name: "control plane (nop-management)"
     rect: [-374.64355, -291.24506, 1404.083, 1079.0391]
@@ -56,6 +55,10 @@ groups:
     rect: [1042.5955, 254.9278, 593.4916, 276.35834]
   - name: "cell-4"
     rect: [1043.993, 546.17676, 596.40063, 240.30469]
+view:
+  pan: [354.8, 211.29999]
+  zoom: 0.8
+# <<< k8s-viz settings
 sources:
   k8s-agents:
     - 'k8s:platform-devex-dev-admin/nop-management'

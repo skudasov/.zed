@@ -32,11 +32,10 @@ cargo run -- recordings/multi-1796039161.tsv rules/fleet-real.yml
 
 The recording's last line is anchored to "now", so play/pause, scrubbing and zoom work like a live
 run. Replay opens paused on the first recorded line; press `space` (or `play`) to run it forward.
-Replay does not write another recording. Box positions and group rectangles are embedded in the
-rules YAML (`layout:` / `groups:`); a local `rules/fleet-real.layout.json` or `.groups.json` still
-wins when present, because dragging and resizing save there. Pan/zoom are remembered in
-`rules/fleet-real.view.json`; delete that file to start at the default view. Edit the rules file and
-run the same command to try new rules against old logs.
+Replay does not write another recording. Box positions, group rectangles and pan/zoom are embedded in
+a managed `layout:` / `groups:` / `view:` block in the rules YAML; there are no sidecar files. That
+block is rewritten when you drag, resize or zoom, so copying the rules file carries the whole view.
+Edit the rules file and run the same command to try new rules against old logs.
 
 ## Single context or namespace
 

@@ -7,11 +7,10 @@ use futures::{AsyncBufReadExt, TryStreamExt};
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, ListParams, LogParams};
 use regex::Regex;
-use rules::{Event, Mode, Rule};
-use serde::{Deserialize, Serialize};
+use rules::{Event, Mode, Rule, View};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, mpsc};
 
@@ -203,19 +202,6 @@ const LABEL_LINE: f32 = 18.0;
 /// A labelled transparent rectangle for a k8s context or any other grouping.
 pub use rules::Group;
 
-/// Camera persisted in `<rules>.view.json`, so pan/zoom survive a restart.
-#[derive(Serialize, Deserialize, Clone, Debug)]
-struct Camera {
-    pan: Pt,
-    zoom: f32,
-}
-
-impl Default for Camera {
-    fn default() -> Self {
-        Camera { pan: [0.0, 0.0], zoom: 1.0 }
-    }
-}
-
 /// Flat drawing primitives, so each GUI backend only paints.
 #[derive(Default)]
 pub struct Scene {
@@ -249,76 +235,59 @@ pub struct State {
     edges: Vec<(String, String, u64, bool)>,
     lines: Vec<LogLine>,
     events: Vec<(u64, Event)>,
-    /// box centers placed by hand, persisted to `layout_path`
+    /// box centers placed by hand, persisted to `config_path`
     pinned: HashMap<String, Pt>,
-    layout_path: PathBuf,
+    config_path: PathBuf,
     groups: Vec<Group>,
-    groups_path: PathBuf,
     /// boxes as last laid out, for hit-testing
     placed: Vec<(Pt, String)>,
     /// rules-file override; None uses DEFAULT_EVENT_TTL_MS
     event_ttl_ms: Option<u64>,
-    camera: Camera,
-    camera_path: PathBuf,
+    view: View,
 }
 
-/// `<rules>.groups.json` beside `<rules>.layout.json`.
-fn groups_path(layout: &Path) -> PathBuf {
-    let s = layout.to_string_lossy();
-    match s.strip_suffix(".layout.json") {
-        Some(base) => PathBuf::from(format!("{base}.groups.json")),
-        None => layout.with_extension("groups.json"),
-    }
+/// Managed block rewritten when a box, group or camera changes.
+const SETTINGS_START: &str = "# >>> k8s-viz settings";
+const SETTINGS_END: &str = "# <<< k8s-viz settings";
+
+fn yaml_num(v: f32) -> String {
+    let s = format!("{v}");
+    if s.contains('.') || s.contains('e') { s } else { format!("{s}.0") }
 }
 
-/// `<rules>.view.json` beside `<rules>.layout.json`.
-fn view_path(layout: &Path) -> PathBuf {
-    let s = layout.to_string_lossy();
-    match s.strip_suffix(".layout.json") {
-        Some(base) => PathBuf::from(format!("{base}.view.json")),
-        None => layout.with_extension("view.json"),
-    }
+/// Replaces the text between the managed markers; appends a block when the markers are absent.
+fn replace_settings(text: &str, block: &str) -> String {
+    let Some(start) = text.find(SETTINGS_START) else {
+        return format!("{text}\n{SETTINGS_START}\n{block}{SETTINGS_END}\n");
+    };
+    let Some(end) = text[start..].find(SETTINGS_END).map(|i| start + i) else {
+        return format!("{text}\n{SETTINGS_START}\n{block}{SETTINGS_END}\n");
+    };
+    let after_start_line = text[start..].find('\n').map(|i| start + i + 1).unwrap_or(text.len());
+    format!("{}{}{}", &text[..after_start_line], block, &text[end..])
 }
 
 impl State {
-    /// Starts with box positions and groups from files next to `path` when they exist.
+    /// Starts with defaults; the caller seeds the rules-file layout/groups/view with `load_with`.
     pub fn load(path: PathBuf, rules: Arc<Vec<Rule>>) -> anyhow::Result<Self> {
-        Self::load_with(path, rules, HashMap::new(), vec![])
+        Self::load_with(path, rules, HashMap::new(), vec![], View::default())
     }
 
-    /// Like `load`, but falls back to layout/groups embedded in the rules file when a sidecar is
-    /// absent. A sidecar that exists still wins, so dragging and resizing keep working.
+    /// Seeds the initial layout/groups/view from the rules file. All later saves rewrite the
+    /// managed block in that same file, so there are no sidecar JSON files.
     pub fn load_with(
         path: PathBuf,
         rules: Arc<Vec<Rule>>,
         layout: HashMap<String, Pt>,
         groups: Vec<Group>,
+        view: View,
     ) -> anyhow::Result<Self> {
-        let pinned = match std::fs::read_to_string(&path) {
-            Ok(s) => serde_json::from_str(&s)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => layout,
-            Err(e) => return Err(e.into()),
-        };
-        let groups_path = groups_path(&path);
-        let groups = match std::fs::read_to_string(&groups_path) {
-            Ok(s) => serde_json::from_str(&s)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => groups,
-            Err(e) => return Err(e.into()),
-        };
-        let camera_path = view_path(&path);
-        let camera = match std::fs::read_to_string(&camera_path) {
-            Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Camera::default(),
-            Err(e) => return Err(e.into()),
-        };
         let mut s = State {
             rules,
-            pinned,
-            layout_path: path,
+            pinned: layout,
+            config_path: path,
             groups,
-            groups_path,
-            camera,
-            camera_path,
+            view,
             ..Default::default()
         };
         for n in rules::names(&s.rules) {
@@ -338,18 +307,18 @@ impl State {
 
     /// Saved pan/zoom, clamped to the same range as the zoom controls.
     pub fn camera(&self) -> (Pt, f32) {
-        let z = self.camera.zoom;
-        (self.camera.pan, if z.is_finite() { z.clamp(0.25, 4.0) } else { 1.0 })
+        let z = self.view.zoom;
+        (self.view.pan, if z.is_finite() { z.clamp(0.25, 4.0) } else { 1.0 })
     }
 
-    /// Remembers the camera in `<rules>.view.json`; a failed write only logs.
+    /// Remembers the camera in the rules file's managed block; a failed write only logs.
     pub fn save_camera(&mut self, pan: Pt, zoom: f32) {
-        if self.camera.pan == pan && self.camera.zoom == zoom {
+        if self.view.pan == pan && self.view.zoom == zoom {
             return;
         }
-        self.camera = Camera { pan, zoom };
-        if let Err(e) = std::fs::write(&self.camera_path, serde_json::to_string_pretty(&self.camera).unwrap()) {
-            eprintln!("saving view: {e}");
+        self.view = View { pan, zoom };
+        if let Err(e) = self.save() {
+            eprintln!("saving settings: {e:#}");
         }
     }
 
@@ -411,12 +380,56 @@ impl State {
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
-        std::fs::write(&self.layout_path, serde_json::to_string_pretty(&self.pinned)?)?;
-        self.save_groups()
+        let text = std::fs::read_to_string(&self.config_path)
+            .with_context(|| format!("reading {}", self.config_path.display()))?;
+        let new = replace_settings(&text, &self.settings_yaml());
+        std::fs::write(&self.config_path, new)
+            .with_context(|| format!("writing {}", self.config_path.display()))?;
+        Ok(())
     }
 
-    fn save_groups(&self) -> anyhow::Result<()> {
-        Ok(std::fs::write(&self.groups_path, serde_json::to_string_pretty(&self.groups)?)?)
+    fn settings_yaml(&self) -> String {
+        let mut out =
+            String::from("# Box centers, group rectangles and camera; rewritten on drag/resize/zoom.\n");
+        if self.pinned.is_empty() {
+            out.push_str("layout: {}\n");
+        } else {
+            out.push_str("layout:\n");
+            let mut names: Vec<&String> = self.pinned.keys().collect();
+            names.sort();
+            for name in names {
+                let [x, y] = self.pinned[name];
+                out.push_str(&format!(
+                    "  {}: [{}, {}]\n",
+                    serde_json::to_string(name).unwrap(),
+                    yaml_num(x),
+                    yaml_num(y)
+                ));
+            }
+        }
+        if self.groups.is_empty() {
+            out.push_str("groups: []\n");
+        } else {
+            out.push_str("groups:\n");
+            for g in &self.groups {
+                let [x, y, w, h] = g.rect;
+                out.push_str(&format!(
+                    "  - name: {}\n    rect: [{}, {}, {}, {}]\n",
+                    serde_json::to_string(&g.name).unwrap(),
+                    yaml_num(x),
+                    yaml_num(y),
+                    yaml_num(w),
+                    yaml_num(h)
+                ));
+            }
+        }
+        out.push_str(&format!(
+            "view:\n  pan: [{}, {}]\n  zoom: {}\n",
+            yaml_num(self.view.pan[0]),
+            yaml_num(self.view.pan[1]),
+            yaml_num(self.view.zoom)
+        ));
+        out
     }
 
     fn add_app(&mut self, a: &str) {
@@ -606,8 +619,8 @@ fn dir(p: Pt, q: Pt) -> Pt {
 ///   k8s:<context>/<namespace>[:<container>][=<box>]
 ///   docker:<container>[=<box>]
 ///   agents:<context-pattern>          (one cell-N box per matching context)
-/// The returned state remembers box positions in `<rules file>.layout.json` and groups in
-/// `<rules file>.groups.json`.
+/// The returned state remembers box positions, groups and camera in the rules file's managed
+/// `layout:`/`groups:`/`view:` block.
 pub fn start() -> anyhow::Result<(mpsc::Receiver<Msg>, State, Option<u64>)> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut preset = None;
@@ -631,10 +644,11 @@ pub fn start() -> anyhow::Result<(mpsc::Receiver<Msg>, State, Option<u64>)> {
         && base.ends_with(".tsv")
     {
         let mut state = State::load_with(
-            PathBuf::from(&rules_path).with_extension("layout.json"),
+            PathBuf::from(&rules_path),
             rules,
             parsed.layout,
             parsed.groups,
+            parsed.view,
         )?;
         state.set_event_ttl_ms(parsed.event_ttl_ms);
         let (tx, rx) = mpsc::channel();
@@ -660,17 +674,19 @@ pub fn start() -> anyhow::Result<(mpsc::Receiver<Msg>, State, Option<u64>)> {
     }
     let watch_rules = rules.clone();
     let mut state = State::load_with(
-        PathBuf::from(&rules_path).with_extension("layout.json"),
+        PathBuf::from(&rules_path),
         rules,
         parsed.layout,
         parsed.groups,
+        parsed.view,
     )?;
     state.set_event_ttl_ms(parsed.event_ttl_ms);
+    let needs_groups = state.groups().is_empty();
     state.auto_groups(&sources.iter().map(Source::label).collect::<Vec<_>>());
-    if !state.groups().is_empty()
-        && let Err(e) = state.save_groups()
+    if needs_groups
+        && let Err(e) = state.save()
     {
-        eprintln!("saving groups: {e:#}");
+        eprintln!("saving settings: {e:#}");
     }
     let (tx, rx) = mpsc::channel();
     let rec_name = if sources.len() == 1 { sources[0].label() } else { "multi".into() };
@@ -865,9 +881,32 @@ fn docker_line(rec: &record::Recorder, tx: &mpsc::Sender<Msg>, container: &str, 
 mod tests {
     use super::*;
 
+    fn temp_config(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("k8s-viz-{name}-{}.yml", std::process::id()));
+        std::fs::write(
+            &path,
+            "# >>> k8s-viz settings\nlayout: {}\ngroups: []\nview:\n  pan: [0.0, 0.0]\n  zoom: 1.0\n# <<< k8s-viz settings\nrules: []\n",
+        )
+        .unwrap();
+        path
+    }
+
+    fn reload(path: &PathBuf) -> State {
+        let text = std::fs::read_to_string(path).unwrap();
+        let parsed = rules::parse_with_sources(&text).unwrap();
+        State::load_with(
+            path.clone(),
+            Arc::new(parsed.rules),
+            parsed.layout,
+            parsed.groups,
+            parsed.view,
+        )
+        .unwrap()
+    }
+
     #[test]
     fn drag_and_persist() {
-        let path = std::env::temp_dir().join(format!("k8s-viz-test-{}.json", std::process::id()));
+        let path = temp_config("test");
         let mut s = State::load(path.clone(), Default::default()).unwrap();
         s.apply(Msg::Container("a".into()));
         let c = s.scene(800.0, 600.0, 0).boxes[0].0;
@@ -875,11 +914,10 @@ mod tests {
         assert_eq!(s.hit([c[0] + pod_size("a")[0], c[1]]), None);
         s.place("a", [100.0, 50.0]);
         s.save().unwrap();
-        let mut s2 = State::load(path.clone(), Default::default()).unwrap();
+        let mut s2 = reload(&path);
         s2.apply(Msg::Container("a".into()));
         assert_eq!(s2.scene(800.0, 600.0, 0).boxes[0].0, [100.0, 50.0]);
-        std::fs::remove_file(path.clone()).unwrap();
-        let _ = std::fs::remove_file(groups_path(&path));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -921,7 +959,7 @@ mod tests {
 
     #[test]
     fn groups_persist_and_hit() {
-        let path = std::env::temp_dir().join(format!("k8s-viz-groups-{}.json", std::process::id()));
+        let path = temp_config("groups");
         let mut s = State::load(path.clone(), Default::default()).unwrap();
         s.auto_groups(&["ctx".into()]);
         assert_eq!(s.group_hit([50.0, 50.0]), Some((0, false)));
@@ -929,11 +967,10 @@ mod tests {
         s.place_group(0, [10.0, 20.0]);
         s.resize_group(0, [300.0, 200.0]);
         s.save().unwrap();
-        let s2 = State::load(path.clone(), Default::default()).unwrap();
+        let s2 = reload(&path);
         assert_eq!(s2.groups()[0].rect, [10.0, 20.0, 300.0, 200.0]);
         assert_eq!(s2.group_hit([310.0, 220.0]), Some((0, true)), "bottom-right handle resizes");
-        std::fs::remove_file(path.clone()).unwrap();
-        let _ = std::fs::remove_file(groups_path(&path));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -1011,16 +1048,12 @@ mod tests {
     }
 
     #[test]
-    fn camera_persists_in_view_sidecar() {
-        let path = std::env::temp_dir().join(format!("k8s-viz-view-{}.json", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(groups_path(&path));
-        let _ = std::fs::remove_file(view_path(&path));
-        let rules = Arc::new(vec![]);
-        let mut s = State::load(path.clone(), rules.clone()).unwrap();
+    fn camera_persists_in_rules() {
+        let path = temp_config("view");
+        let mut s = State::load(path.clone(), Default::default()).unwrap();
         s.save_camera([12.0, -5.0], 1.75);
-        let s2 = State::load(path, rules).unwrap();
-        assert_eq!(s2.camera(), ([12.0, -5.0], 1.75));
+        assert_eq!(reload(&path).camera(), ([12.0, -5.0], 1.75));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -1045,21 +1078,21 @@ mod tests {
     }
 
     #[test]
-    fn embedded_layout_and_groups_are_fallbacks() {
+    fn embedded_layout_and_groups_are_loaded() {
         let path = std::env::temp_dir().join(format!("k8s-viz-embedded-{}.json", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(groups_path(&path));
         let mut s = State::load_with(
             path,
             Default::default(),
             HashMap::from([("a".to_string(), [10.0, 20.0])]),
             vec![Group { name: "g".into(), rect: [0.0, 0.0, 100.0, 80.0] }],
+            View { pan: [5.0, 6.0], zoom: 1.5 },
         )
         .unwrap();
         s.apply(Msg::Container("a".into()));
         let sc = s.scene(800.0, 600.0, 0);
         assert_eq!(sc.boxes.iter().find(|(_, n)| n == "a").unwrap().0, [10.0, 20.0]);
         assert_eq!(sc.groups[0].name, "g");
+        assert_eq!(s.camera(), ([5.0, 6.0], 1.5));
     }
 
     #[test]
