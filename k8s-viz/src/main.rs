@@ -7,10 +7,14 @@ use gpui::{
 use k8s_viz::player::{Mode, Player};
 use k8s_viz::record::now_ms;
 use k8s_viz::{GROUP_HANDLE, Msg, Pt, Scene, State, pod_size};
+use regex::Regex;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Instant;
+
+/// raw log lines shown in the pane at once
+const LOG_LINES: usize = 8;
 
 struct Viz {
     rx: mpsc::Receiver<Msg>,
@@ -28,6 +32,14 @@ struct Viz {
     zoom: f32,
     /// stop applying incoming events (the raw recording continues)
     paused: bool,
+    /// regex filter for the log pane, and the compiled form (None when empty/invalid)
+    log_filter: String,
+    log_filter_re: Option<Regex>,
+    log_filter_invalid: bool,
+    /// typing into the filter field
+    log_editing: bool,
+    /// how many matching lines are skipped from the newest end
+    log_scroll: usize,
     /// dragging the timeline knob
     scrub: bool,
     /// graph and timeline bounds from the last paint, to turn window coords into their coords
@@ -50,6 +62,7 @@ impl Viz {
             factor,
             [f32::from(cursor.x - o.x), f32::from(cursor.y - o.y)],
         );
+        self.state.save_camera(self.pan, self.zoom);
     }
 
     fn zoom_center(&mut self, factor: f32) {
@@ -68,6 +81,7 @@ impl Viz {
             self.zoom_at((dy * 0.005).exp(), ev.position);
         } else {
             self.pan = [self.pan[0] + dx, self.pan[1] + dy];
+            self.state.save_camera(self.pan, self.zoom);
         }
     }
 
@@ -81,8 +95,27 @@ impl Viz {
         self.player.seek(self.player.cursor + ms);
     }
 
-    /// j/k: step 50ms back/forward; J/K: step 1s; space play/stop, end = live
+    /// j/k: step 50ms back/forward; J/K: step 1s; space play/stop, end = live, / filters logs
     fn key(&mut self, ev: &KeyDownEvent) {
+        if self.log_editing {
+            match ev.keystroke.key.as_str() {
+                "escape" | "enter" => self.log_editing = false,
+                "backspace" => {
+                    self.log_filter.pop();
+                    self.recompile_filter();
+                }
+                _ => {
+                    if let Some(ch) = ev.keystroke.key_char.as_deref()
+                        && !ev.keystroke.modifiers.platform
+                        && !ev.keystroke.modifiers.control
+                    {
+                        self.log_filter.push_str(ch);
+                        self.recompile_filter();
+                    }
+                }
+            }
+            return;
+        }
         let key = ev.keystroke.key.to_ascii_lowercase();
         match (key.as_str(), ev.keystroke.modifiers.shift) {
             ("j", false) => self.step(-50.0),
@@ -91,14 +124,40 @@ impl Viz {
             ("k", true) => self.step(1000.0),
             ("space", _) => self.player.toggle(),
             ("end", _) => self.player.go_live(),
+            ("/", _) => self.log_editing = true,
             ("+", _) | ("=", _) => self.zoom_center(1.25),
             ("-", _) => self.zoom_center(0.8),
             ("0", _) => {
                 self.zoom = 1.0;
                 self.pan = [0.0, 0.0];
+                self.state.save_camera(self.pan, self.zoom);
             }
             _ => {}
         }
+    }
+
+    /// Recompiles the log filter after every edit; an invalid regex shows red and filters nothing.
+    fn recompile_filter(&mut self) {
+        self.log_scroll = 0;
+        self.log_filter_re = if self.log_filter.is_empty() {
+            None
+        } else {
+            Regex::new(&self.log_filter).ok()
+        };
+        self.log_filter_invalid = !self.log_filter.is_empty() && self.log_filter_re.is_none();
+    }
+
+    /// Scroll the log pane; positive `dy` (wheel down) moves toward newer lines.
+    fn scroll_log(&mut self, dy: f32) {
+        let step = (dy / 14.0).round() as i32;
+        if step == 0 {
+            return;
+        }
+        let total = self
+            .state
+            .matching_lines_before(self.player.now(), self.log_filter_re.as_ref());
+        let max = total.saturating_sub(LOG_LINES) as i32;
+        self.log_scroll = (self.log_scroll as i32 - step).clamp(0, max) as usize;
     }
 }
 
@@ -409,7 +468,7 @@ impl Render for Viz {
         let cursor = frac(t);
         let log: Vec<_> = self
             .state
-            .lines_before(t, 8)
+            .filtered_lines_before(t, self.log_filter_re.as_ref(), self.log_scroll, LOG_LINES)
             .iter()
             .map(|l| {
                 let c = if l.text.contains("ERROR") {
@@ -438,6 +497,24 @@ impl Render for Viz {
             "LIVE".to_string()
         } else {
             format!("{:+.1}s", (t as f64 - span.1 as f64) / 1000.0)
+        };
+        let filter_text = if self.log_filter.is_empty() {
+            if self.log_editing {
+                "filter: |".to_string()
+            } else {
+                "filter: none  (click or press /)".to_string()
+            }
+        } else if self.log_filter_invalid {
+            format!("filter: {}  [invalid regex]", self.log_filter)
+        } else {
+            format!("filter: {}{}", self.log_filter, if self.log_editing { "|" } else { "" })
+        };
+        let filter_color = if self.log_filter_invalid {
+            herdr::RED
+        } else if self.log_editing {
+            herdr::YELLOW
+        } else {
+            herdr::DIM
         };
         div()
             .size_full()
@@ -468,6 +545,7 @@ impl Render for Viz {
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseDownEvent, _, _| {
                             let p = this.at(ev.position);
+                            this.log_editing = false;
                             this.drag = None;
                             this.group_drag = None;
                             this.group_resize = None;
@@ -487,6 +565,26 @@ impl Render for Viz {
             )
             .child(
                 div()
+                    .h(px(24.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .bg(rgb(herdr::SURFACE))
+                    .border_t_1()
+                    .border_color(rgb(herdr::BORDER))
+                    .text_color(rgb(filter_color))
+                    .child(filter_text)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, _| {
+                            this.log_editing = true;
+                            window.focus(&this.focus);
+                        }),
+                    ),
+            )
+            .child(
+                div()
                     .h(px(140.))
                     .px_2()
                     .py_1()
@@ -495,7 +593,11 @@ impl Render for Viz {
                     .bg(rgb(herdr::SURFACE))
                     .border_t_1()
                     .border_color(rgb(herdr::BORDER))
-                    .children(log),
+                    .children(log)
+                    .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, _| {
+                        let d = ev.delta.pixel_delta(px(20.0));
+                        this.scroll_log(f32::from(d.y));
+                    })),
             )
             .child(
                 div()
@@ -583,6 +685,7 @@ impl Render for Viz {
 
 fn main() -> anyhow::Result<()> {
     let (rx, state, replay_at) = k8s_viz::start()?;
+    let (pan, zoom) = state.camera();
     Application::new().run(move |cx| {
         let display = cx.primary_display().map(|d| d.bounds()).unwrap_or_default();
         let opts = WindowOptions {
@@ -615,9 +718,14 @@ fn main() -> anyhow::Result<()> {
                     drag: None,
                     group_drag: None,
                     group_resize: None,
-                    pan: [0.0, 0.0],
-                    zoom: 1.0,
+                    pan,
+                    zoom,
                     paused: false,
+                    log_filter: String::new(),
+                    log_filter_re: None,
+                    log_filter_invalid: false,
+                    log_editing: false,
+                    log_scroll: 0,
                     scrub: false,
                     graph: Rc::new(Cell::new(b)),
                     timeline: Default::default(),

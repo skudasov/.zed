@@ -6,7 +6,9 @@ use anyhow::{Context, bail};
 use futures::{AsyncBufReadExt, TryStreamExt};
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, ListParams, LogParams};
+use regex::Regex;
 use rules::{Event, Mode, Rule};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -201,6 +203,19 @@ const LABEL_LINE: f32 = 18.0;
 /// A labelled transparent rectangle for a k8s context or any other grouping.
 pub use rules::Group;
 
+/// Camera persisted in `<rules>.view.json`, so pan/zoom survive a restart.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct Camera {
+    pan: Pt,
+    zoom: f32,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Camera { pan: [0.0, 0.0], zoom: 1.0 }
+    }
+}
+
 /// Flat drawing primitives, so each GUI backend only paints.
 #[derive(Default)]
 pub struct Scene {
@@ -243,6 +258,8 @@ pub struct State {
     placed: Vec<(Pt, String)>,
     /// rules-file override; None uses DEFAULT_EVENT_TTL_MS
     event_ttl_ms: Option<u64>,
+    camera: Camera,
+    camera_path: PathBuf,
 }
 
 /// `<rules>.groups.json` beside `<rules>.layout.json`.
@@ -251,6 +268,15 @@ fn groups_path(layout: &Path) -> PathBuf {
     match s.strip_suffix(".layout.json") {
         Some(base) => PathBuf::from(format!("{base}.groups.json")),
         None => layout.with_extension("groups.json"),
+    }
+}
+
+/// `<rules>.view.json` beside `<rules>.layout.json`.
+fn view_path(layout: &Path) -> PathBuf {
+    let s = layout.to_string_lossy();
+    match s.strip_suffix(".layout.json") {
+        Some(base) => PathBuf::from(format!("{base}.view.json")),
+        None => layout.with_extension("view.json"),
     }
 }
 
@@ -279,12 +305,20 @@ impl State {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => groups,
             Err(e) => return Err(e.into()),
         };
+        let camera_path = view_path(&path);
+        let camera = match std::fs::read_to_string(&camera_path) {
+            Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Camera::default(),
+            Err(e) => return Err(e.into()),
+        };
         let mut s = State {
             rules,
             pinned,
             layout_path: path,
             groups,
             groups_path,
+            camera,
+            camera_path,
             ..Default::default()
         };
         for n in rules::names(&s.rules) {
@@ -300,6 +334,23 @@ impl State {
     /// How long event labels stay, from the rules file (`event_ttl_ms`).
     pub fn set_event_ttl_ms(&mut self, ms: Option<u64>) {
         self.event_ttl_ms = ms;
+    }
+
+    /// Saved pan/zoom, clamped to the same range as the zoom controls.
+    pub fn camera(&self) -> (Pt, f32) {
+        let z = self.camera.zoom;
+        (self.camera.pan, if z.is_finite() { z.clamp(0.25, 4.0) } else { 1.0 })
+    }
+
+    /// Remembers the camera in `<rules>.view.json`; a failed write only logs.
+    pub fn save_camera(&mut self, pan: Pt, zoom: f32) {
+        if self.camera.pan == pan && self.camera.zoom == zoom {
+            return;
+        }
+        self.camera = Camera { pan, zoom };
+        if let Err(e) = std::fs::write(&self.camera_path, serde_json::to_string_pretty(&self.camera).unwrap()) {
+            eprintln!("saving view: {e}");
+        }
     }
 
     fn ttl_ms(&self) -> u64 {
@@ -408,6 +459,36 @@ impl State {
     pub fn lines_before(&self, now: u64, n: usize) -> &[LogLine] {
         let end = self.lines.partition_point(|l| l.ts <= now);
         &self.lines[end.saturating_sub(n)..end]
+    }
+
+    /// Matching lines at or before `now`, newest first, skipping `skip` matches, up to `take`.
+    /// The result is reversed so it reads oldest first.
+    pub fn filtered_lines_before(
+        &self,
+        now: u64,
+        filter: Option<&Regex>,
+        skip: usize,
+        take: usize,
+    ) -> Vec<&LogLine> {
+        let end = self.lines.partition_point(|l| l.ts <= now);
+        let mut out: Vec<&LogLine> = self.lines[..end]
+            .iter()
+            .rev()
+            .filter(|l| filter.is_none_or(|re| re.is_match(&l.text)))
+            .skip(skip)
+            .take(take)
+            .collect();
+        out.reverse();
+        out
+    }
+
+    /// Number of lines matching `filter` at or before `now`, for clamping the log scroll.
+    pub fn matching_lines_before(&self, now: u64, filter: Option<&Regex>) -> usize {
+        let end = self.lines.partition_point(|l| l.ts <= now);
+        self.lines[..end]
+            .iter()
+            .filter(|l| filter.is_none_or(|re| re.is_match(&l.text)))
+            .count()
     }
 
     /// Event times, with whether each came from an ERROR line (for timeline marks).
@@ -927,6 +1008,40 @@ mod tests {
         let sc = s.scene(800.0, 600.0, 1000);
         assert_eq!(sc.boxes.iter().map(|b| b.1.as_str()).collect::<Vec<_>>(), ["cell-2cdb4c"]);
         assert_eq!(sc.labels[0].text, "agent up");
+    }
+
+    #[test]
+    fn camera_persists_in_view_sidecar() {
+        let path = std::env::temp_dir().join(format!("k8s-viz-view-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(groups_path(&path));
+        let _ = std::fs::remove_file(view_path(&path));
+        let rules = Arc::new(vec![]);
+        let mut s = State::load(path.clone(), rules.clone()).unwrap();
+        s.save_camera([12.0, -5.0], 1.75);
+        let s2 = State::load(path, rules).unwrap();
+        assert_eq!(s2.camera(), ([12.0, -5.0], 1.75));
+    }
+
+    #[test]
+    fn log_filter_counts_and_pages() {
+        let path = std::env::temp_dir().join(format!("k8s-viz-filter-{}.json", std::process::id()));
+        let rules = Arc::new(rules::parse("- {container: a, line: x, label: l, mode: text}").unwrap());
+        let mut s = State::load(path, rules).unwrap();
+        for (i, text) in ["keep one", "drop", "keep two", "drop", "keep three"].iter().enumerate() {
+            s.apply(Msg::Line {
+                ts: 1000 + i as u64,
+                pod: "a-1".into(),
+                container: "a".into(),
+                app: "a".into(),
+                line: (*text).into(),
+            });
+        }
+        let re = Regex::new("keep").unwrap();
+        assert_eq!(s.matching_lines_before(2000, Some(&re)), 3);
+        let texts = |lines: Vec<&LogLine>| lines.into_iter().map(|l| l.text.clone()).collect::<Vec<_>>();
+        assert_eq!(texts(s.filtered_lines_before(2000, Some(&re), 0, 2)), ["keep two", "keep three"]);
+        assert_eq!(texts(s.filtered_lines_before(2000, Some(&re), 2, 2)), ["keep one"]);
     }
 
     #[test]

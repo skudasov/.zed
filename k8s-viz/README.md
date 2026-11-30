@@ -34,8 +34,9 @@ The recording's last line is anchored to "now", so play/pause, scrubbing and zoo
 run. Replay opens paused on the first recorded line; press `space` (or `play`) to run it forward.
 Replay does not write another recording. Box positions and group rectangles are embedded in the
 rules YAML (`layout:` / `groups:`); a local `rules/fleet-real.layout.json` or `.groups.json` still
-wins when present, because dragging and resizing save there. Edit the rules file and run the same
-command to try new rules against old logs.
+wins when present, because dragging and resizing save there. Pan/zoom are remembered in
+`rules/fleet-real.view.json`; delete that file to start at the default view. Edit the rules file and
+run the same command to try new rules against old logs.
 
 ## Single context or namespace
 
