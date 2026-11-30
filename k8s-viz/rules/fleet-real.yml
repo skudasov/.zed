@@ -1,0 +1,215 @@
+# Real NOP flow, taken from live container logs during system-tests/deployments TestFanout on
+# 2026-11-30 09:02:53-09:03:15 UTC (cells cell-ec6a28181920dd6f and cell-fccdc866da100736).
+# Run against the dev control plane:
+#   kubectl config use-context platform-devex-dev-admin
+#   cargo run -- nop-management rules/fleet-real.yml
+# Boxes are containers. No rule uses the Temporal server pods, fleet-controller, consul, redis or the
+# UI; only the pipeline, approval and deployment workers drive the flow. fleet-controller is broken
+# (missing FLEET_INVENTORY_URL / PIPELINE_SERVICE_URL) and is left out.
+# `agent` is the external NOP cell: the only lines we see for it here are the SAP RPCs it makes.
+# The tool still boxes every container in the namespace; unmatched boxes sit idle.
+#
+# The last block is a text-only close-up for an agent cell:
+#   kubectl config use-context kind-nextops-agent-cell-<cell>
+#   cargo run -- nextops-agent-cell-<cell> rules/fleet-real.yml
+# The control-plane names above are pre-seeded in that view too, so expect idle boxes around it.
+
+# --- Pipeline service: accepts ExecutePipeline, starts and closes the Temporal workflow.
+- container: pipeline-service
+  line: 'pipeline received.*"pipeline_type":"([^"]+)"'
+  label: '$1 in'
+  mode: bold-text
+- container: pipeline-service
+  line: '"msg":"workflow started".*"workflow_name":"([^"]+)"'
+  to: pipeline
+  label: 'start workflow'
+  mode: arrow
+- container: pipeline-service
+  line: '"msg":"workflow completed".*"final_status":"([^"]+)"'
+  label: 'workflow $1'
+  mode: bold-text
+
+# --- Pipeline worker: resolve the fleet, authorize the bundle, create one approval spec per cell,
+# --- wait on the approval worker, then fan out to the deployment worker.
+- container: pipeline
+  line: '"ActivityType":"ResolveTargetActivity"'
+  to: fleet-inventory
+  label: 'resolve fleet'
+  mode: arrow
+- container: pipeline
+  line: '"ActivityType":"AuthorizePackageActivity"'
+  to: bundle-packager
+  label: 'authorize'
+  mode: arrow
+- container: pipeline
+  line: '"ActivityType":"CreateApprovalSpecificationActivity"'
+  to: sap-service
+  label: 'approval spec'
+  mode: arrow
+- container: pipeline
+  line: 'ExecuteChildWorkflow.*"WorkflowType":"ApprovalWorkflow"'
+  to: approval
+  label: 'approval flow'
+  mode: arrow
+- container: pipeline
+  line: 'deployment strategy selected.*"strategy":"([^"]+)"'
+  to: deployment
+  label: '$1'
+  mode: arrow
+- container: pipeline
+  line: 'nop deployment workflow completed.*"targets":(\d+)'
+  label: 'done: $1 cells'
+  mode: bold-text
+
+# --- Approval worker: one child workflow; it polls SAP until every cell has signed.
+- container: approval
+  line: 'workflow received approval list.*"approvals":(\d+)'
+  label: '$1 approvals'
+  mode: bold-text
+- container: approval
+  line: '"ActivityType":"GetApprovalSpecificationActivity"'
+  to: sap-service
+  label: 'signed spec'
+  mode: arrow
+
+# --- Deployment worker: publish the signed spec and desired state, then poll until each cell syncs.
+- container: deployment
+  line: 'workflow received deployment list.*"targets":(\d+)'
+  label: 'deploy $1 cells'
+  mode: bold-text
+- container: deployment
+  line: '"ActivityType":"PublishSignedSpecificationActivity"'
+  to: state-management-service
+  label: 'publish spec'
+  mode: arrow
+- container: deployment
+  line: '"ActivityType":"PublishDesiredStateActivity"'
+  to: state-management-service
+  label: 'desired state'
+  mode: arrow
+- container: deployment
+  line: '"msg":"target not synchronized yet"'
+  label: 'waiting for cell'
+  mode: text
+- container: deployment
+  line: '"ActivityType":"GetSyncStateActivity"'
+  to: state-management-service
+  label: 'poll sync'
+  mode: dot-arrow
+- container: deployment
+  line: 'target synchronized desired state.*"target":"([^"]+)"'
+  label: 'cell in sync'
+  mode: text
+- container: deployment
+  line: 'workflow completed.*"targets":(\d+)'
+  to: pipeline
+  label: 'deploy done'
+  mode: arrow
+
+# --- SAP service: the approval spec, and the agent's ack + signature calls.
+# --- ListPendingApprovals is polled every 10s per cell, so it is left out as noise.
+- container: sap-service
+  line: 'SAPService/CreateSpecification'
+  to: agent
+  label: 'approval ready'
+  mode: arrow
+- container: sap-service
+  line: 'SAPService/AckApproval'
+  to: agent
+  label: 'agent acked'
+  mode: arrow
+- container: sap-service
+  line: 'SAPService/SubmitApprovalSignature'
+  to: agent
+  label: 'cell signed'
+  mode: arrow
+
+# --- State management (SSP): stores specs and desired state, serves the agent's sync.
+- container: state-management-service
+  line: 'StateManagementService/CreateSpecification'
+  label: 'spec stored'
+  mode: text
+- container: state-management-service
+  line: 'StateManagementService/PublishDesiredState'
+  to: agent
+  label: 'desired state'
+  mode: arrow
+- container: state-management-service
+  line: 'StateManagementService/GetDesiredStateForCell'
+  to: agent
+  label: 'state fetched'
+  mode: dot-arrow
+- container: state-management-service
+  line: 'StateManagementService/GetSpecificationForCell'
+  to: agent
+  label: 'spec fetched'
+  mode: dot-arrow
+
+# --- Fleet inventory: the test's CreateFleet, then the target resolution used by the pipeline.
+# --- ListCells is the agent inventory loop and is left out as noise.
+- container: fleet-inventory
+  line: 'FleetInventoryService/CreateFleet'
+  label: 'fleet created'
+  mode: bold-text
+- container: fleet-inventory
+  line: 'FleetInventoryService/GetFleetResolvedCells'
+  to: pipeline
+  label: 'fleet resolved'
+  mode: arrow
+
+# --- Bundle packager: validate the bundle, then build the authoritative envelope/digest.
+- container: bundle-packager
+  line: 'BundlePackagerService/ValidatePackage'
+  label: 'bundle valid'
+  mode: text
+- container: bundle-packager
+  line: 'BundlePackagerService/CreateEnvelope'
+  label: 'envelope built'
+  mode: text
+
+# --- Agent cell close-up (run against nextops-agent-cell-<cell>). Text only, so these rules add
+# --- nothing to the control-plane view above.
+- pod: 'nop-dashboard-k8s-.*'
+  line: '"msg":"agent started"'
+  label: 'agent up'
+  mode: bold-text
+- pod: 'nop-dashboard-k8s-.*'
+  line: '"msg":"built and pushed OCI bundle"'
+  label: 'bundle built'
+  mode: bold-text
+- pod: 'nop-dashboard-k8s-.*'
+  line: '"msg":"request completed".*"method":"POST","path":"/approvals/[^"]+/approve"'
+  label: 'NOP approved'
+  mode: bold-text
+- pod: 'nop-dashboard-k8s-.*'
+  line: '"msg":"State divergence detected'
+  label: 'state changed'
+  mode: bold-text
+- pod: 'nop-dashboard-k8s-.*'
+  line: '"msg":"planned action".*"kind":"([^"]+)"'
+  label: 'plan $1'
+  mode: text
+- pod: 'nop-dashboard-k8s-.*'
+  line: '"msg":"patched OCIRepository to signed bundle"'
+  label: 'pin digest'
+  mode: text
+- pod: 'nop-dashboard-k8s-.*'
+  line: '"msg":"SSP sync loop cycle finished successfully"'
+  label: 'sync done'
+  mode: bold-text
+- pod: 'nop-dashboard-k8s-.*'
+  line: '"msg":"flux monitor: completing deployment"'
+  label: 'flux applied'
+  mode: bold-text
+- pod: 'nop-dashboard-k8s-.*'
+  line: '"msg":"Local inventory generated".*"items":([1-9]\d*)'
+  label: 'inventory $1'
+  mode: text
+- pod: 'nop-dashboard-k8s-.*'
+  line: '"msg":"State synchronized, no changes needed"'
+  label: 'in sync'
+  mode: text
+- pod: 'nop-dashboard-k8s-.*'
+  line: '"msg":"Starting SAP client background polling loop"'
+  label: 'SAP poll'
+  mode: text
