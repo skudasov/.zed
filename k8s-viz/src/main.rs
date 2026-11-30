@@ -42,13 +42,16 @@ impl Viz {
         self.player.seek(self.player.cursor + ms);
     }
 
-    /// j/k: stop and step 1s back/forward; space play/stop, end = live
+    /// j/k: stop and step 1s back/forward; J/K: step 50ms; space play/stop, end = live
     fn key(&mut self, ev: &KeyDownEvent) {
-        match ev.keystroke.key.as_str() {
-            "j" => self.step(-1000.0),
-            "k" => self.step(1000.0),
-            "space" => self.player.toggle(),
-            "end" => self.player.go_live(),
+        let key = ev.keystroke.key.to_ascii_lowercase();
+        match (key.as_str(), ev.keystroke.modifiers.shift) {
+            ("j", false) => self.step(-1000.0),
+            ("k", false) => self.step(1000.0),
+            ("j", true) => self.step(-50.0),
+            ("k", true) => self.step(50.0),
+            ("space", _) => self.player.toggle(),
+            ("end", _) => self.player.go_live(),
             _ => {}
         }
     }

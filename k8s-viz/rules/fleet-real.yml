@@ -3,16 +3,73 @@
 # Run against the dev control plane:
 #   kubectl config use-context platform-devex-dev-admin
 #   cargo run -- nop-management rules/fleet-real.yml
-# Boxes are containers. No rule uses the Temporal server pods, fleet-controller, consul, redis or the
-# UI; only the pipeline, approval and deployment workers drive the flow. fleet-controller is broken
-# (missing FLEET_INVENTORY_URL / PIPELINE_SERVICE_URL) and is left out.
+# Boxes are containers. Only containers a rule selects are watched, so consul, control-plane-ui,
+# temporal-*, admin-tools and redis never get boxes. The pipeline, approval and deployment workers
+# drive the Temporal flow. fleet-controller rules come from a local `task fleet-controller:local` run;
+# the in-cluster pod crash-loops on missing FLEET_INVENTORY_URL / PIPELINE_SERVICE_URL, so that box
+# stays idle until it is fixed.
 # `agent` is the external NOP cell: the only lines we see for it here are the SAP RPCs it makes.
-# The tool still boxes every container in the namespace; unmatched boxes sit idle.
 #
 # The last block is a text-only close-up for an agent cell:
 #   kubectl config use-context kind-nextops-agent-cell-<cell>
 #   cargo run -- nextops-agent-cell-<cell> rules/fleet-real.yml
 # The control-plane names above are pre-seeded in that view too, so expect idle boxes around it.
+
+# --- Fleet controller: watches the manifests registry, diffs the fleet files, makes Fleet Inventory
+# --- match them, and starts one rolling pipeline per changed fleet.
+- container: fleet-controller
+  line: 'fleet-controller started'
+  label: 'controller up'
+  mode: bold-text
+- container: fleet-controller
+  line: 'found a new image'
+  label: 'new image'
+  mode: bold-text
+- container: fleet-controller
+  line: 'read the new image.*revision=([0-9a-f]{8})'
+  label: 'rev $1'
+  mode: text
+- container: fleet-controller
+  line: 'parsed the fleet files fleets=(\d+)'
+  label: '$1 fleets'
+  mode: text
+- container: fleet-controller
+  line: 'compared the fleet files with the previous image'
+  label: 'fleets changed'
+  mode: text
+- container: fleet-controller
+  line: 'looked the fleet up in Fleet Inventory fleet=(\S+)'
+  to: fleet-inventory
+  label: 'lookup $1'
+  mode: arrow
+- container: fleet-controller
+  line: 'updating the cells and labels of the fleet'
+  to: fleet-inventory
+  label: 'set cells'
+  mode: arrow
+- container: fleet-controller
+  line: 'deploying the fleet fleet=(\S+)'
+  to: pipeline-service
+  label: 'deploy $1'
+  mode: arrow
+- container: fleet-controller
+  line: 'started pipeline pipeline=(\S+)'
+  label: 'pipeline started'
+  mode: bold-text
+- container: fleet-controller
+  line: 'deployed the fleet fleet=(\S+)'
+  label: '$1 done'
+  mode: text
+- container: fleet-controller
+  line: 'relabelled the cell cell=cell-([0-9a-f]{6}).*orphaned:true'
+  to: agent
+  label: '$1 orphaned'
+  mode: arrow
+- container: fleet-controller
+  line: 'relabelled the cell cell=cell-([0-9a-f]{6}).*orphaned:false'
+  to: agent
+  label: '$1 adopted'
+  mode: arrow
 
 # --- Pipeline service: accepts ExecutePipeline, starts and closes the Temporal workflow.
 - container: pipeline-service

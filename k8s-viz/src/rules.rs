@@ -93,10 +93,22 @@ pub fn names(rules: &[Rule]) -> Vec<String> {
     out
 }
 
+impl Rule {
+    /// Whether this rule selects the pod/container pair; the log line is not considered.
+    fn selects(&self, pod: &str, container: &str) -> bool {
+        let matches = |re: &Option<Regex>, s| re.as_ref().is_none_or(|re| re.is_match(s));
+        matches(&self.pod, pod) && matches(&self.container, container)
+    }
+}
+
+/// Whether any rule selects this pod/container pair. Containers no rule selects are not streamed.
+pub fn selects(rules: &[Rule], pod: &str, container: &str) -> bool {
+    rules.iter().any(|r| r.selects(pod, container))
+}
+
 /// First matching rule wins.
 pub fn apply(rules: &[Rule], pod: &str, container: &str, line: &str) -> Option<Event> {
-    let matches = |re: &Option<Regex>, s| re.as_ref().is_none_or(|re| re.is_match(s));
-    rules.iter().filter(|r| matches(&r.pod, pod) && matches(&r.container, container)).find_map(|r| {
+    rules.iter().filter(|r| r.selects(pod, container)).find_map(|r| {
         let caps = r.re.captures(line)?;
         let expand = |tpl: &str| {
             let mut s = String::new();
@@ -154,6 +166,23 @@ mod tests {
         assert!(apply(&rules, "xagent-a", "main", "ask b").is_none(), "pod regex is anchored");
         let ev = apply(&rules, "approval-1", "anything", "ERROR sent to agent-b").unwrap();
         assert_eq!((ev.to.as_deref(), ev.error), (Some("agent-b"), true));
+    }
+
+    #[test]
+    fn selects_only_containers_a_rule_can_use() {
+        let rules = parse(
+            r#"
+- {pod: 'agent-.*', container: main, line: x, to: b, label: l, mode: arrow}
+- {pod: 'p-.*', line: x, to: c, label: l, mode: arrow}
+- {container: dashboard, line: x, label: l, mode: text}
+"#,
+        )
+        .unwrap();
+        assert!(selects(&rules, "agent-a", "main"));
+        assert!(!selects(&rules, "agent-a", "sidecar"), "both selectors must match");
+        assert!(selects(&rules, "p-1", "anything"), "a pod-only rule takes every container in the pod");
+        assert!(selects(&rules, "unrelated", "dashboard"));
+        assert!(!selects(&rules, "unrelated", "consul"));
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub type Pt = [f32; 2];
 
 pub const POD_SIZE: Pt = [140.0, 50.0];
 const BUBBLE_TTL_MS: u64 = 3000;
+/// vertical distance between labels that share an anchor
+const LABEL_LINE: f32 = 18.0;
 
 /// Flat drawing primitives, so each GUI backend only paints.
 #[derive(Default)]
@@ -194,9 +196,18 @@ impl State {
                 *dotted,
             ));
         }
+        // Labels from fast successive events share an anchor; stack them so they don't draw on top
+        // of each other. The lane is counted per box (text) or per arrow (from, to).
+        let mut lanes: HashMap<(String, Option<String>), usize> = HashMap::new();
         for (ts, ev) in bubbles {
             let age = (now - ts) as f32 / 1000.0;
             let p = pos(&ev.from);
+            let lane = {
+                let n = lanes.entry((ev.from.clone(), ev.to.clone())).or_default();
+                let lane = *n as f32;
+                *n += 1;
+                lane
+            };
             let (at, below) = match &ev.to {
                 Some(to) => {
                     let q = pos(to);
@@ -209,15 +220,15 @@ impl State {
                             (p[1] + q[1]) / 2.0
                                 + o[1] * 2.0
                                 + if below {
-                                    age * 15.0
+                                    4.0 + lane * LABEL_LINE
                                 } else {
-                                    -10.0 - age * 15.0
+                                    -10.0 - lane * LABEL_LINE
                                 },
                         ],
                         below,
                     )
                 }
-                None => ([p[0], p[1] + POD_SIZE[1] / 2.0 + 4.0 + age * 15.0], true),
+                None => ([p[0], p[1] + POD_SIZE[1] / 2.0 + 4.0 + lane * LABEL_LINE], true),
             };
             s.labels.push(Label {
                 at,
@@ -247,6 +258,7 @@ pub fn start() -> anyhow::Result<(mpsc::Receiver<Msg>, State)> {
         anyhow::bail!("usage: <bin> <namespace or recording.tsv> <rules.yaml>")
     };
     let rules = Arc::new(rules::parse(&std::fs::read_to_string(&rules_path)?)?);
+    let watch_rules = rules.clone();
     let state = State::load(PathBuf::from(&rules_path).with_extension("layout.json"), rules)?;
     let (tx, rx) = mpsc::channel();
     if src.ends_with(".tsv") {
@@ -258,7 +270,7 @@ pub fn start() -> anyhow::Result<(mpsc::Receiver<Msg>, State)> {
     let rt = tokio::runtime::Runtime::new()?;
     std::thread::spawn(move || {
         rt.block_on(async {
-            if let Err(e) = watch(src, rec, tx).await {
+            if let Err(e) = watch(src, rec, tx, watch_rules).await {
                 eprintln!("k8s: {e:#}");
             }
             std::future::pending::<()>().await // keep the runtime alive for the log tasks
@@ -285,8 +297,9 @@ fn replay(tsv: &str, now: u64, tx: &mpsc::Sender<Msg>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One log stream per container, named by the container: that's the box and what rules match.
-async fn watch(ns: String, rec: record::Recorder, tx: mpsc::Sender<Msg>) -> anyhow::Result<()> {
+/// One log stream per container a rule selects, named by the container: that's the box and what
+/// rules match. Everything else in the namespace is ignored, so no idle boxes for unrelated pods.
+async fn watch(ns: String, rec: record::Recorder, tx: mpsc::Sender<Msg>, rules: Arc<Vec<Rule>>) -> anyhow::Result<()> {
     let pods: Api<Pod> = Api::namespaced(kube::Client::try_default().await?, &ns);
     // shortcut: pods listed once at startup, restarted/new pods are missed; use kube::runtime::watcher when needed
     for pod in pods.list(&ListParams::default()).await? {
@@ -294,6 +307,9 @@ async fn watch(ns: String, rec: record::Recorder, tx: mpsc::Sender<Msg>) -> anyh
             continue;
         };
         for c in spec.containers.into_iter().map(|c| c.name) {
+            if !rules::selects(&rules, &name, &c) {
+                continue;
+            }
             let app = c.clone();
             tx.send(Msg::Container(app.clone()))?;
             let (pods, rec, tx, name) = (pods.clone(), rec.clone(), tx.clone(), name.clone());
@@ -350,6 +366,27 @@ mod tests {
         }).collect();
         assert_eq!(got, [(8000, "a".into(), "first".into()), (10_000, "b".into(), "second\twith tab".into())]);
         assert!(replay("not a row\n", 0, &tx).is_err());
+    }
+
+    #[test]
+    fn labels_on_the_same_anchor_stack() {
+        let rules = Arc::new(
+            rules::parse(
+                r#"
+- {container: a, line: 'call (\d+)', to: b, label: 'call $1', mode: arrow}
+- {container: a, line: 'note (\d+)', label: 'note $1', mode: text}
+"#,
+            )
+            .unwrap(),
+        );
+        let mut s = State::load(std::env::temp_dir().join("k8s-viz-unused.json"), rules).unwrap();
+        for (i, line) in ["call 1", "call 2", "note 1", "note 2"].iter().enumerate() {
+            s.apply(Msg::Line { ts: 1000 + i as u64, pod: "a-1".into(), app: "a".into(), line: (*line).into() });
+        }
+        let sc = s.scene(800.0, 600.0, 1500);
+        let y = |text: &str| sc.labels.iter().find(|l| l.text == text).unwrap().at[1];
+        assert!((y("call 1") - y("call 2")).abs() >= LABEL_LINE - 0.1, "arrow labels stack");
+        assert!((y("note 1") - y("note 2")).abs() >= LABEL_LINE - 0.1, "box labels stack");
     }
 
     #[test]
