@@ -39,9 +39,9 @@ layout:
   "cell-4": [1547.2433, 597.10425]
   "cell-5": [2220.8096, 231.76187]
   "deployment": [719.7968, 215.79991]
-  "fleet-inventory": [-176.52858, 124.35684]
+  "fleet-inventory": [207.64134, -138.16757]
   "pipeline": [206.46089, 131.33882]
-  "pipeline-service": [438.30865, -172.34853]
+  "pipeline-service": [-245.67082, 131.97276]
   "sap-service": [210.67738, 599.37476]
   "state-management-service": [904.0785, -165.3444]
 groups:
@@ -56,8 +56,8 @@ groups:
   - name: "cell-4"
     rect: [1043.993, 546.17676, 596.40063, 240.30469]
 view:
-  pan: [354.8, 211.29999]
-  zoom: 0.8
+  pan: [409.54984, 207.71996]
+  zoom: 0.80000013
 # <<< k8s-viz settings
 sources:
   k8s-agents:
