@@ -1,8 +1,8 @@
 use gpui::{
     App, Application, Bounds, Context, FocusHandle, Hsla, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render, SharedString,
-    ScrollWheelEvent, TextRun, Window, WindowOptions, canvas, div, font, point, prelude::*, px,
-    quad, rgb, size,
+    ScrollWheelEvent, TextRun, Window, WindowBounds, WindowOptions, canvas, div, font, point,
+    prelude::*, px, quad, rgb, size,
 };
 use k8s_viz::player::{Mode, Player};
 use k8s_viz::record::now_ms;
@@ -556,8 +556,11 @@ impl Render for Viz {
 fn main() -> anyhow::Result<()> {
     let (rx, state) = k8s_viz::start()?;
     Application::new().run(move |cx| {
+        let display = cx.primary_display().map(|d| d.bounds()).unwrap_or_default();
         let opts = WindowOptions {
             focus: true,
+            // opened maximized, so it fills the screen without entering macOS fullscreen
+            window_bounds: Some(WindowBounds::Maximized(display)),
             // transparent titlebar: the canvas color runs under the traffic lights, like Herdr's own window
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some("k8s-viz".into()),
