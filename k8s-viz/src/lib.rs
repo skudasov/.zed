@@ -7,7 +7,6 @@ use futures::{AsyncBufReadExt, TryStreamExt};
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, ListParams, LogParams};
 use rules::{Event, Mode, Rule};
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -195,17 +194,12 @@ pub fn pod_size(name: &str) -> Pt {
 }
 pub const GROUP_HANDLE: f32 = 14.0;
 const GROUP_MIN: Pt = [160.0, 90.0];
-const BUBBLE_TTL_MS: u64 = 3000;
+const DEFAULT_EVENT_TTL_MS: u64 = 1500;
 /// vertical distance between labels that share an anchor
 const LABEL_LINE: f32 = 18.0;
 
 /// A labelled transparent rectangle for a k8s context or any other grouping.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Group {
-    pub name: String,
-    /// x, y, width, height
-    pub rect: [f32; 4],
-}
+pub use rules::Group;
 
 /// Flat drawing primitives, so each GUI backend only paints.
 #[derive(Default)]
@@ -247,6 +241,8 @@ pub struct State {
     groups_path: PathBuf,
     /// boxes as last laid out, for hit-testing
     placed: Vec<(Pt, String)>,
+    /// rules-file override; None uses DEFAULT_EVENT_TTL_MS
+    event_ttl_ms: Option<u64>,
 }
 
 /// `<rules>.groups.json` beside `<rules>.layout.json`.
@@ -261,15 +257,26 @@ fn groups_path(layout: &Path) -> PathBuf {
 impl State {
     /// Starts with box positions and groups from files next to `path` when they exist.
     pub fn load(path: PathBuf, rules: Arc<Vec<Rule>>) -> anyhow::Result<Self> {
+        Self::load_with(path, rules, HashMap::new(), vec![])
+    }
+
+    /// Like `load`, but falls back to layout/groups embedded in the rules file when a sidecar is
+    /// absent. A sidecar that exists still wins, so dragging and resizing keep working.
+    pub fn load_with(
+        path: PathBuf,
+        rules: Arc<Vec<Rule>>,
+        layout: HashMap<String, Pt>,
+        groups: Vec<Group>,
+    ) -> anyhow::Result<Self> {
         let pinned = match std::fs::read_to_string(&path) {
             Ok(s) => serde_json::from_str(&s)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => layout,
             Err(e) => return Err(e.into()),
         };
         let groups_path = groups_path(&path);
         let groups = match std::fs::read_to_string(&groups_path) {
             Ok(s) => serde_json::from_str(&s)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => groups,
             Err(e) => return Err(e.into()),
         };
         let mut s = State {
@@ -288,6 +295,15 @@ impl State {
 
     pub fn groups(&self) -> &[Group] {
         &self.groups
+    }
+
+    /// How long event labels stay, from the rules file (`event_ttl_ms`).
+    pub fn set_event_ttl_ms(&mut self, ms: Option<u64>) {
+        self.event_ttl_ms = ms;
+    }
+
+    fn ttl_ms(&self) -> u64 {
+        self.event_ttl_ms.unwrap_or(DEFAULT_EVENT_TTL_MS)
     }
 
     /// A group under `p`, and whether `p` is on its resize handle.
@@ -413,7 +429,8 @@ impl State {
     /// inside a `w`x`h` area; arrows seen by `now`; labels of events from the last few seconds before `now`.
     pub fn scene(&mut self, w: f32, h: f32, now: u64) -> Scene {
         let end = self.events.partition_point(|(t, _)| *t <= now);
-        let start = self.events.partition_point(|(t, _)| *t + BUBBLE_TTL_MS <= now);
+        let ttl = self.ttl_ms();
+        let start = self.events.partition_point(|(t, _)| *t + ttl <= now);
         let bubbles = &self.events[start..end];
         let max_w = self.apps.iter().map(|a| pod_size(a)[0]).fold(POD_MIN_WIDTH, f32::max);
         let radius = (w.min(h) / 2.0 - max_w).max(50.0);
@@ -490,7 +507,7 @@ impl State {
                 text: ev.text.clone(),
                 error: ev.error,
                 bold: ev.mode == Mode::BoldText,
-                alpha: 1.0 - age * 1000.0 / BUBBLE_TTL_MS as f32,
+                alpha: 1.0 - age * 1000.0 / ttl as f32,
             });
         }
         s
@@ -532,7 +549,13 @@ pub fn start() -> anyhow::Result<(mpsc::Receiver<Msg>, State, Option<u64>)> {
     if let Some(base) = &base
         && base.ends_with(".tsv")
     {
-        let state = State::load(PathBuf::from(&rules_path).with_extension("layout.json"), rules)?;
+        let mut state = State::load_with(
+            PathBuf::from(&rules_path).with_extension("layout.json"),
+            rules,
+            parsed.layout,
+            parsed.groups,
+        )?;
+        state.set_event_ttl_ms(parsed.event_ttl_ms);
         let (tx, rx) = mpsc::channel();
         let first = replay(&std::fs::read_to_string(base)?, record::now_ms(), &tx)?;
         return Ok((rx, state, first));
@@ -555,7 +578,13 @@ pub fn start() -> anyhow::Result<(mpsc::Receiver<Msg>, State, Option<u64>)> {
         bail!("no log source: add `sources:` to the rules file");
     }
     let watch_rules = rules.clone();
-    let mut state = State::load(PathBuf::from(&rules_path).with_extension("layout.json"), rules)?;
+    let mut state = State::load_with(
+        PathBuf::from(&rules_path).with_extension("layout.json"),
+        rules,
+        parsed.layout,
+        parsed.groups,
+    )?;
+    state.set_event_ttl_ms(parsed.event_ttl_ms);
     state.auto_groups(&sources.iter().map(Source::label).collect::<Vec<_>>());
     if !state.groups().is_empty()
         && let Err(e) = state.save_groups()
@@ -898,6 +927,44 @@ mod tests {
         let sc = s.scene(800.0, 600.0, 1000);
         assert_eq!(sc.boxes.iter().map(|b| b.1.as_str()).collect::<Vec<_>>(), ["cell-2cdb4c"]);
         assert_eq!(sc.labels[0].text, "agent up");
+    }
+
+    #[test]
+    fn embedded_layout_and_groups_are_fallbacks() {
+        let path = std::env::temp_dir().join(format!("k8s-viz-embedded-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(groups_path(&path));
+        let mut s = State::load_with(
+            path,
+            Default::default(),
+            HashMap::from([("a".to_string(), [10.0, 20.0])]),
+            vec![Group { name: "g".into(), rect: [0.0, 0.0, 100.0, 80.0] }],
+        )
+        .unwrap();
+        s.apply(Msg::Container("a".into()));
+        let sc = s.scene(800.0, 600.0, 0);
+        assert_eq!(sc.boxes.iter().find(|(_, n)| n == "a").unwrap().0, [10.0, 20.0]);
+        assert_eq!(sc.groups[0].name, "g");
+    }
+
+    #[test]
+    fn event_ttl_from_rules_expires_labels() {
+        let rules = Arc::new(rules::parse("- {container: a, line: x, label: l, mode: text}").unwrap());
+        let path = std::env::temp_dir().join(format!("k8s-viz-ttl-{}.json", std::process::id()));
+        let mut s = State::load(path, rules).unwrap();
+        s.set_event_ttl_ms(Some(100));
+        for ts in [1000, 2000] {
+            s.apply(Msg::Line {
+                ts,
+                pod: "a-1".into(),
+                container: "a".into(),
+                app: "a".into(),
+                line: "x".into(),
+            });
+        }
+        assert_eq!(s.scene(800.0, 600.0, 1050).labels.len(), 1, "first label is visible");
+        assert_eq!(s.scene(800.0, 600.0, 2050).labels.len(), 1, "first expired, second visible");
+        assert_eq!(s.scene(800.0, 600.0, 2200).labels.len(), 0, "both expired");
     }
 
     #[test]

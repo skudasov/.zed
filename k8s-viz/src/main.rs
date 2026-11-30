@@ -81,14 +81,14 @@ impl Viz {
         self.player.seek(self.player.cursor + ms);
     }
 
-    /// j/k: stop and step 1s back/forward; J/K: step 50ms; space play/stop, end = live
+    /// j/k: step 50ms back/forward; J/K: step 1s; space play/stop, end = live
     fn key(&mut self, ev: &KeyDownEvent) {
         let key = ev.keystroke.key.to_ascii_lowercase();
         match (key.as_str(), ev.keystroke.modifiers.shift) {
-            ("j", false) => self.step(-1000.0),
-            ("k", false) => self.step(1000.0),
-            ("j", true) => self.step(-50.0),
-            ("k", true) => self.step(50.0),
+            ("j", false) => self.step(-50.0),
+            ("k", false) => self.step(50.0),
+            ("j", true) => self.step(-1000.0),
+            ("k", true) => self.step(1000.0),
             ("space", _) => self.player.toggle(),
             ("end", _) => self.player.go_live(),
             ("+", _) | ("=", _) => self.zoom_center(1.25),

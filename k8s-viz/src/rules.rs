@@ -1,7 +1,15 @@
 use anyhow::{Context, Result, bail};
 use regex::Regex;
-use serde::Deserialize;
-use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+
+/// A labelled transparent rectangle for a k8s context or any other grouping.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Group {
+    pub name: String,
+    /// x, y, width, height
+    pub rect: [f32; 4],
+}
 
 /// How an event is drawn: on an edge (`Arrow`, `DotArrow`) or under its container (`Text`, `BoldText`).
 #[derive(Debug, PartialEq, Clone, Copy, Deserialize)]
@@ -78,6 +86,15 @@ impl Sources {
 struct Document {
     #[serde(default)]
     default: Option<String>,
+    /// how long an event label stays on screen, in ms
+    #[serde(default)]
+    event_ttl_ms: Option<u64>,
+    /// box centers embedded in the rules file; sidecar `.layout.json` wins when present
+    #[serde(default)]
+    layout: HashMap<String, [f32; 2]>,
+    /// group rectangles embedded in the rules file; sidecar `.groups.json` wins when present
+    #[serde(default)]
+    groups: Vec<Group>,
     #[serde(default)]
     sources: Sources,
     rules: Vec<Spec>,
@@ -92,17 +109,33 @@ enum Raw {
 
 pub struct Parsed {
     pub default: Option<String>,
+    pub event_ttl_ms: Option<u64>,
+    pub layout: HashMap<String, [f32; 2]>,
+    pub groups: Vec<Group>,
     pub presets: BTreeMap<String, Vec<String>>,
     pub rules: Vec<Rule>,
 }
 
 /// A YAML list of rules or a `sources`/`rules` document (see `Spec`).
 pub fn parse_with_sources(src: &str) -> Result<Parsed> {
-    let (default, presets, specs) = match serde_saphyr::from_str::<Raw>(src)? {
-        Raw::List(specs) => (None, BTreeMap::new(), specs),
-        Raw::Document(doc) => (doc.default, doc.sources.into_presets(), doc.rules),
-    };
-    Ok(Parsed { default, presets, rules: compile(specs)? })
+    match serde_saphyr::from_str::<Raw>(src)? {
+        Raw::List(specs) => Ok(Parsed {
+            default: None,
+            event_ttl_ms: None,
+            layout: HashMap::new(),
+            groups: vec![],
+            presets: BTreeMap::new(),
+            rules: compile(specs)?,
+        }),
+        Raw::Document(doc) => Ok(Parsed {
+            default: doc.default,
+            event_ttl_ms: doc.event_ttl_ms,
+            layout: doc.layout,
+            groups: doc.groups,
+            presets: doc.sources.into_presets(),
+            rules: compile(doc.rules)?,
+        }),
+    }
 }
 
 /// A bare YAML list of rules, without sources.
@@ -280,6 +313,11 @@ rules:
         let parsed = parse_with_sources(
             r#"
 default: noop-agents
+event_ttl_ms: 750
+layout:
+  a: [1, 2]
+groups:
+  - {name: g, rect: [0, 0, 10, 10]}
 sources:
   k8s-agents:
     - agents:kind-nextops-agent-*
@@ -291,6 +329,9 @@ rules:
         )
         .unwrap();
         assert_eq!(parsed.default.as_deref(), Some("noop-agents"));
+        assert_eq!(parsed.event_ttl_ms, Some(750));
+        assert_eq!(parsed.layout["a"], [1.0, 2.0]);
+        assert_eq!(parsed.groups, [Group { name: "g".into(), rect: [0.0, 0.0, 10.0, 10.0] }]);
         assert_eq!(parsed.presets["k8s-agents"], ["agents:kind-nextops-agent-*"]);
         assert_eq!(parsed.presets["noop-agents"], ["docker-agents:nextops-agent-cell-"]);
     }

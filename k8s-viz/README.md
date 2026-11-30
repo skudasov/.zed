@@ -4,6 +4,8 @@ A simple record and replay tool to visualize services logs to events and draw th
 
 Works for any service running in Docker or K8s.
 
+Event labels stay on screen for `event_ttl_ms` from the rules file (default 1500 ms).
+
 ## Live: local Docker agents (default)
 
 This will start the tool to monitor local `noop-agents` and `dev` control plane.
@@ -30,9 +32,10 @@ cargo run -- recordings/multi-1796039161.tsv rules/fleet-real.yml
 
 The recording's last line is anchored to "now", so play/pause, scrubbing and zoom work like a live
 run. Replay opens paused on the first recorded line; press `space` (or `play`) to run it forward.
-Replay does not write another recording. The box layout and group rectangles still come from
-`rules/fleet-real.layout.json` and `rules/fleet-real.groups.json`; edit the rules file and run the
-same command to try new rules against old logs.
+Replay does not write another recording. Box positions and group rectangles are embedded in the
+rules YAML (`layout:` / `groups:`); a local `rules/fleet-real.layout.json` or `.groups.json` still
+wins when present, because dragging and resizing save there. Edit the rules file and run the same
+command to try new rules against old logs.
 
 ## Single context or namespace
 

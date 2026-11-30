@@ -26,6 +26,36 @@
 
 # Sources are part of this file; a positional namespace overrides them for a single-context run.
 default: noop-agents
+# How long an event label stays on screen, in milliseconds.
+event_ttl_ms: 1500
+# Box centers and group rectangles travel with the rules file, so this file plus a .tsv is
+# enough to replay. A local <rules>.layout.json / <rules>.groups.json still wins when present
+# (dragging and resizing save there).
+layout:
+  approval: [713.3801, 413.88654]
+  bundle-packager: [-206.0282, 588.65436]
+  cell-1: [1154.2177, -228.37631]
+  cell-2: [1531.2925, 46.194946]
+  cell-3: [1132.3016, 306.63916]
+  cell-4: [1547.2433, 597.10425]
+  cell-5: [2220.8096, 231.76187]
+  deployment: [719.7968, 215.79991]
+  fleet-inventory: [-176.52858, 124.35684]
+  pipeline: [206.46089, 131.33882]
+  pipeline-service: [438.30865, -172.34853]
+  sap-service: [210.67738, 599.37476]
+  state-management-service: [904.0785, -165.3444]
+groups:
+  - name: "control plane (nop-management)"
+    rect: [-374.64355, -291.24506, 1404.083, 1079.0391]
+  - name: "cell-1"
+    rect: [1042.6221, -293.33884, 585.47675, 267.8525]
+  - name: "cell-2"
+    rect: [1042.6067, -7.634735, 589.5839, 252.10933]
+  - name: "cell-3"
+    rect: [1042.5955, 254.9278, 593.4916, 276.35834]
+  - name: "cell-4"
+    rect: [1043.993, 546.17676, 596.40063, 240.30469]
 sources:
   k8s-agents:
     - 'k8s:platform-devex-dev-admin/nop-management'

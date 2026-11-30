@@ -26,12 +26,12 @@ log sources ──lines──▶ rules ──Event──▶ State ──Scene─
   sources, shifted so its last line is now, and opens paused at the first line: scrub or play it as
   history, e.g. to try new rules without the cluster. Timeline marks are coalesced into columns so a
   long recording cannot stall the first frame.
-- **Groups**: labelled transparent rectangles from `<rules>.groups.json` (auto-created per source when
-  the file is missing). Drag the body to move one, drag the bottom-right handle to resize it; both are
-  saved with the box layout.
+- **Groups**: labelled transparent rectangles from `groups:` in the rules file, or `<rules>.groups.json`
+  when that sidecar exists (auto-created per source when both are missing). Drag the body to move one,
+  drag the bottom-right handle to resize it; both are saved with the box layout in the sidecar files.
 - **Timeline**: the app keeps the whole session in memory in time order, so the picture at any moment can be
   redrawn. Bottom bar: play/stop, `live`, and a slider with a mark per event (red = error).
-  Keys: j/k stop and step 1s back/forward, J/K step 50ms, space play/stop, End = live, +/- zoom,
+  Keys: j/k step 50ms back/forward, J/K step 1s, space play/stop, End = live, +/- zoom,
   0 resets the camera. Scroll pans; Cmd/Ctrl-scroll zooms at the pointer. `stop events` pauses
   applying incoming lines while the raw recording continues; `resume events` starts applying new
   lines again. Colors and font follow Herdr's zed theme. A log pane shows the raw lines up to the
@@ -46,6 +46,7 @@ log sources ──lines──▶ rules ──Event──▶ State ──Scene─
   deployment, `wf <temporal-id>` for the workflow (child workers show the parent RunID),
   `spec <hash>` for the signed specification, `spec <hash> = <digest>` for the OCI bundle a cell
   built, and `dep-<id>` for the agent deployment. The raw log pane always has the full values.
+  `event_ttl_ms` at the top of the file sets how long labels stay (default 1500 ms).
 - **State**: the apps, edges, live labels, pinned boxes and groups it has seen. `State::scene()` produces flat
   drawing primitives (groups, boxes, arrows, labels), so the renderer only paints and all logic stays testable without a window.
 - **Renderer**: gpui (`src/main.rs`): one `canvas` that paints the `Scene` every frame.
