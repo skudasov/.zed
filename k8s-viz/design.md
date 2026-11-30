@@ -8,32 +8,41 @@ need a new rules file.
 ## Pipeline
 
 ```
-log source ──lines──▶ rules ──Event──▶ State ──Scene──▶ renderer
-(k8s pods,            (regex →          (apps, edges,    (gpui)
- later: files)         from/to/label)    fading labels)
+log sources ──lines──▶ rules ──Event──▶ State ──Scene──▶ renderer
+(k8s + docker)         (regex →          (groups, apps,   (gpui)
+                        from/to/label)    edges, labels)
 ```
 
-- **Source**: live `kube` log streams, one per container a rule selects; each box is a container name.
-  Unselected containers in the namespace are not streamed, so unrelated pods make no boxes. Every live run
-  records the raw lines to `recordings/<ns>-<unix secs>.tsv` (`<unix ms>\t<pod>\t<container>\t<line>`).
-- **Replay**: `cargo run -- recordings/<file>.tsv rules/<demo>.yaml` loads a recording instead of a namespace,
-  shifted so its last line is now: scrub or play it as history, e.g. to try new rules without the cluster.
+- **Source**: the rules file has named `sources:` presets (`k8s-agents`, `noop-agents`, ...); `--preset`
+  picks one, and `default:` names the one used when no flag is given (else the first alphabetically).
+  A preset is a list of K8s contexts/namespaces
+  (`k8s:<context>/<namespace>[:<container>][=<box>]`), local Docker containers
+  (`docker:<container>[=<box>]`), `agents:<context-pattern>` (one `cell-1..N` per matching kube
+  context), or `docker-agents:<container-prefix>` (one `cell-1..N` per matching agent container). A
+  positional namespace replaces the preset for a single-context run. A K8s source with no explicit
+  container watches only containers a rule selects. Every live run records the raw lines to
+  `recordings/<name>-<unix secs>.tsv` (`<unix ms>\t<pod>\t<container>[@<box>]\t<line>`).
+- **Replay**: `cargo run -- recordings/<file>.tsv rules/<demo>.yaml` loads a recording instead of live
+  sources, shifted so its last line is now: scrub or play it as history, e.g. to try new rules without
+  the cluster.
+- **Groups**: labelled transparent rectangles from `<rules>.groups.json` (auto-created per source when
+  the file is missing). Drag the body to move one, drag the bottom-right handle to resize it; both are
+  saved with the box layout.
 - **Timeline**: the app keeps the whole session in memory in time order, so the picture at any moment can be
   redrawn. Bottom bar: play/stop, `live`, and a slider with a mark per event (red = error).
-  Keys: j/k stop and step 1s back/forward, J/K step 50ms, space play/stop, End = live. Colors and font follow Herdr's zed theme. A log pane shows the raw lines up to the cursor.
-- **Rules** (`rules/<demo>.yaml`, format in its header): a list of `{pod?, container?, line, to?, label, mode}`;
-  pod and container select where a line comes from, `to` and `label` may use `$1..`; mode is `arrow` or
-  `dot-arrow` with `to`, `text` or `bold-text` without. Containers the rules name outright get boxes from the
-  start, and containers their `pod`/`container` selectors match are watched; everything else is ignored.
-  Lines containing `ERROR` render red. A match yields an `Event { from, to?, text }`, and arrows (edges)
-  appear once an event uses them.
-- **State**: the apps, edges and live labels it has seen, plus a layout. `State::scene()` produces flat
-  drawing primitives (boxes, arrows, labels), so the renderer only paints and all logic stays testable without a window.
+  Keys: j/k stop and step 1s back/forward, J/K step 50ms, space play/stop, End = live, +/- zoom,
+  0 resets the camera. Scroll pans; Cmd/Ctrl-scroll zooms at the pointer. Colors and font follow
+  Herdr's zed theme. A log pane shows the raw lines up to the cursor.
+- **Rules** (`rules/<demo>.yml`, format in its header): a `sources:` list plus a `rules:` list of
+  `{pod?, container?, line, to?, label, mode}` (a bare rule list still works). Pod and container select
+  where a line comes from, `to` and `label` may use `$1..`; mode is `arrow` or `dot-arrow` with `to`,
+  `text` or `bold-text` without. Containers the rules name outright get boxes from the start, and
+  containers their `pod`/`container` selectors match are watched; everything else is ignored. Lines
+  containing `ERROR` render red. A match yields an `Event { from, to?, text }`, and arrows (edges) appear
+  once an event uses them.
+- **State**: the apps, edges, live labels, pinned boxes and groups it has seen. `State::scene()` produces flat
+  drawing primitives (groups, boxes, arrows, labels), so the renderer only paints and all logic stays testable without a window.
 - **Renderer**: gpui (`src/main.rs`): one `canvas` that paints the `Scene` every frame.
-
-## Demo
-- `fleet`: GitOps rollout, SAP (approval round over 2 cells) then SSP (state sync + agent polling). One shared
-  `sim.sh` keyed on wall-clock seconds keeps all pods on one timeline.
 
 ## Next ideas
 - Sticky per-pod status (e.g. `workflow: SAP r12 in progress`) next to the fading labels.

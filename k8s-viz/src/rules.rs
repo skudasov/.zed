@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use regex::Regex;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 /// How an event is drawn: on an edge (`Arrow`, `DotArrow`) or under its container (`Text`, `BoldText`).
 #[derive(Debug, PartialEq, Clone, Copy, Deserialize)]
@@ -48,9 +49,68 @@ pub struct Event {
     pub mode: Mode,
 }
 
-/// A YAML list of rules (see `Spec`).
+/// A source list, or named source presets.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Sources {
+    List(Vec<String>),
+    Presets(BTreeMap<String, Vec<String>>),
+}
+
+impl Default for Sources {
+    fn default() -> Self {
+        Sources::List(vec![])
+    }
+}
+
+impl Sources {
+    fn into_presets(self) -> BTreeMap<String, Vec<String>> {
+        match self {
+            Sources::List(list) => BTreeMap::from([("default".to_string(), list)]),
+            Sources::Presets(presets) => presets,
+        }
+    }
+}
+
+/// A rules file: either a bare YAML list of rules, or a mapping with `sources` and `rules`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    #[serde(default)]
+    default: Option<String>,
+    #[serde(default)]
+    sources: Sources,
+    rules: Vec<Spec>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Raw {
+    List(Vec<Spec>),
+    Document(Document),
+}
+
+pub struct Parsed {
+    pub default: Option<String>,
+    pub presets: BTreeMap<String, Vec<String>>,
+    pub rules: Vec<Rule>,
+}
+
+/// A YAML list of rules or a `sources`/`rules` document (see `Spec`).
+pub fn parse_with_sources(src: &str) -> Result<Parsed> {
+    let (default, presets, specs) = match serde_saphyr::from_str::<Raw>(src)? {
+        Raw::List(specs) => (None, BTreeMap::new(), specs),
+        Raw::Document(doc) => (doc.default, doc.sources.into_presets(), doc.rules),
+    };
+    Ok(Parsed { default, presets, rules: compile(specs)? })
+}
+
+/// A bare YAML list of rules, without sources.
 pub fn parse(src: &str) -> Result<Vec<Rule>> {
-    let specs: Vec<Spec> = serde_saphyr::from_str(src)?;
+    Ok(parse_with_sources(src)?.rules)
+}
+
+fn compile(specs: Vec<Spec>) -> Result<Vec<Rule>> {
     let anchored = |re: &Option<String>| re.as_ref().map(|re| Regex::new(&format!("^(?:{re})$"))).transpose();
     let mut rules = vec![];
     for (n, s) in specs.into_iter().enumerate() {
@@ -197,5 +257,41 @@ mod tests {
         )
         .unwrap();
         assert_eq!(names(&rules), ["fleet-controller", "b", "c", "new"]);
+    }
+
+    #[test]
+    fn reads_sources_from_a_rules_document() {
+        let parsed = parse_with_sources(
+            r#"
+sources:
+  - k8s:ctx/ns:dashboard=cell-1
+  - docker:fleet-controller-zot=fleet-controller
+rules:
+  - {container: dashboard, line: x, label: l, mode: text}
+"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.presets["default"], ["k8s:ctx/ns:dashboard=cell-1", "docker:fleet-controller-zot=fleet-controller"]);
+        assert_eq!(parsed.rules.len(), 1);
+    }
+
+    #[test]
+    fn reads_named_source_presets() {
+        let parsed = parse_with_sources(
+            r#"
+default: noop-agents
+sources:
+  k8s-agents:
+    - agents:kind-nextops-agent-*
+  noop-agents:
+    - docker-agents:nextops-agent-cell-
+rules:
+  - {container: a, line: x, label: l, mode: text}
+"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.default.as_deref(), Some("noop-agents"));
+        assert_eq!(parsed.presets["k8s-agents"], ["agents:kind-nextops-agent-*"]);
+        assert_eq!(parsed.presets["noop-agents"], ["docker-agents:nextops-agent-cell-"]);
     }
 }

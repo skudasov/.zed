@@ -1,11 +1,12 @@
 use gpui::{
     App, Application, Bounds, Context, FocusHandle, Hsla, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render, SharedString,
-    TextRun, Window, WindowOptions, canvas, div, font, point, prelude::*, px, quad, rgb, size,
+    ScrollWheelEvent, TextRun, Window, WindowOptions, canvas, div, font, point, prelude::*, px,
+    quad, rgb, size,
 };
 use k8s_viz::player::{Mode, Player};
 use k8s_viz::record::now_ms;
-use k8s_viz::{Msg, POD_SIZE, Pt, Scene, State};
+use k8s_viz::{GROUP_HANDLE, Msg, POD_SIZE, Pt, Scene, State};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -18,6 +19,13 @@ struct Viz {
     last_frame: Instant,
     /// app being dragged and where it was grabbed, relative to the box center
     drag: Option<(String, Pt)>,
+    /// group being dragged and the grab point relative to its top-left
+    group_drag: Option<(usize, Pt)>,
+    /// group whose bottom-right handle is being dragged
+    group_resize: Option<usize>,
+    /// camera: screen-space offset and scale of the graph
+    pan: Pt,
+    zoom: f32,
     /// dragging the timeline knob
     scrub: bool,
     /// graph and timeline bounds from the last paint, to turn window coords into their coords
@@ -29,7 +37,36 @@ struct Viz {
 impl Viz {
     fn at(&self, p: Point<Pixels>) -> Pt {
         let o = self.graph.get().origin;
-        [f32::from(p.x - o.x), f32::from(p.y - o.y)]
+        scene_at([f32::from(p.x - o.x), f32::from(p.y - o.y)], self.pan, self.zoom)
+    }
+
+    fn zoom_at(&mut self, factor: f32, cursor: Point<Pixels>) {
+        let o = self.graph.get().origin;
+        (self.pan, self.zoom) = zoomed(
+            self.pan,
+            self.zoom,
+            factor,
+            [f32::from(cursor.x - o.x), f32::from(cursor.y - o.y)],
+        );
+    }
+
+    fn zoom_center(&mut self, factor: f32) {
+        let b = self.graph.get();
+        let c = point(
+            b.origin.x + px(f32::from(b.size.width) / 2.0),
+            b.origin.y + px(f32::from(b.size.height) / 2.0),
+        );
+        self.zoom_at(factor, c);
+    }
+
+    fn scroll(&mut self, ev: &ScrollWheelEvent) {
+        let d = ev.delta.pixel_delta(px(20.0));
+        let (dx, dy) = (f32::from(d.x), f32::from(d.y));
+        if ev.modifiers.platform || ev.modifiers.control {
+            self.zoom_at((dy * 0.005).exp(), ev.position);
+        } else {
+            self.pan = [self.pan[0] + dx, self.pan[1] + dy];
+        }
     }
 
     fn scrub_to(&mut self, p: Point<Pixels>) {
@@ -52,9 +89,26 @@ impl Viz {
             ("k", true) => self.step(50.0),
             ("space", _) => self.player.toggle(),
             ("end", _) => self.player.go_live(),
+            ("+", _) | ("=", _) => self.zoom_center(1.25),
+            ("-", _) => self.zoom_center(0.8),
+            ("0", _) => {
+                self.zoom = 1.0;
+                self.pan = [0.0, 0.0];
+            }
             _ => {}
         }
     }
+}
+
+/// Screen-relative point -> scene point, for hit-testing.
+fn scene_at(p: Pt, pan: Pt, zoom: f32) -> Pt {
+    [(p[0] - pan[0]) / zoom, (p[1] - pan[1]) / zoom]
+}
+
+/// New pan/zoom that keeps the scene point under `cursor` fixed.
+fn zoomed(pan: Pt, zoom: f32, factor: f32, cursor: Pt) -> (Pt, f32) {
+    let new = (zoom * factor).clamp(0.25, 4.0);
+    ([cursor[0] - (cursor[0] - pan[0]) * new / zoom, cursor[1] - (cursor[1] - pan[1]) * new / zoom], new)
 }
 
 /// Herdr's "zed" theme (herdr-app/themes/zed.json), so the window sits beside Herdr as one app.
@@ -137,33 +191,80 @@ fn text(
     shaped.paint(origin, px(h), window, cx).ok();
 }
 
-fn paint(s: Scene, o: Point<Pixels>, window: &mut Window, cx: &mut App) {
+fn paint(s: Scene, o: Point<Pixels>, zoom: f32, pan: Pt, window: &mut Window, cx: &mut App) {
+    let sp = |p: Pt| [pan[0] + p[0] * zoom, pan[1] + p[1] * zoom];
+    for g in &s.groups {
+        let [x, y, w, h] = g.rect;
+        let [sx, sy] = sp([x, y]);
+        let (sw, sh) = (w * zoom, h * zoom);
+        let bounds = Bounds {
+            origin: o + point(px(sx), px(sy)),
+            size: size(px(sw), px(sh)),
+        };
+        window.paint_quad(quad(
+            bounds,
+            px(8.),
+            color(herdr::BLUE, 0.05),
+            px(1.5),
+            color(herdr::BLUE, 0.45),
+            Default::default(),
+        ));
+        let handle = GROUP_HANDLE * zoom;
+        let hb = Bounds {
+            origin: o + point(px(sx + sw - handle), px(sy + sh - handle)),
+            size: size(px(handle), px(handle)),
+        };
+        window.paint_quad(quad(
+            hb,
+            px(2.),
+            color(herdr::BLUE, 0.25),
+            px(1.),
+            color(herdr::BLUE, 0.55),
+            Default::default(),
+        ));
+        text(
+            &g.name,
+            [sx + sw / 2.0, sy + 8.0 * zoom],
+            true,
+            12.0 * zoom,
+            true,
+            color(herdr::FOREGROUND, 0.75),
+            o,
+            window,
+            cx,
+        );
+    }
     for (a, b, active, dotted) in s.arrows {
         let c = if active {
             color(herdr::YELLOW, 1.0)
         } else {
             color(herdr::DIM, 1.0)
         };
-        line(&[a, b], o, c, 2.0, if dotted { 4.0 } else { 0.0 }, window);
+        let (a, b) = (sp(a), sp(b));
+        line(&[a, b], o, c, 2.0 * zoom, if dotted { 4.0 * zoom } else { 0.0 }, window);
         // arrowhead: two short strokes back from the tip, ±0.5 rad
         let ang = (b[1] - a[1]).atan2(b[0] - a[0]);
         for side in [-0.5f32, 0.5] {
             let t = ang + std::f32::consts::PI + side;
             line(
-                &[b, [b[0] + 12.0 * t.cos(), b[1] + 12.0 * t.sin()]],
+                &[b, [b[0] + 12.0 * zoom * t.cos(), b[1] + 12.0 * zoom * t.sin()]],
                 o,
                 c,
-                2.0,
+                2.0 * zoom,
                 0.0,
                 window,
             );
         }
     }
     for (c, name) in &s.boxes {
-        let origin = o + point(px(c[0] - POD_SIZE[0] / 2.0), px(c[1] - POD_SIZE[1] / 2.0));
+        let [sx, sy] = sp(*c);
+        let origin = o + point(
+            px(sx - POD_SIZE[0] / 2.0 * zoom),
+            px(sy - POD_SIZE[1] / 2.0 * zoom),
+        );
         let bounds = Bounds {
             origin,
-            size: size(px(POD_SIZE[0]), px(POD_SIZE[1])),
+            size: size(px(POD_SIZE[0] * zoom), px(POD_SIZE[1] * zoom)),
         };
         window.paint_quad(quad(
             bounds,
@@ -175,9 +276,9 @@ fn paint(s: Scene, o: Point<Pixels>, window: &mut Window, cx: &mut App) {
         ));
         text(
             name,
-            [c[0], c[1] + 9.0],
+            [sx, sy + 9.0 * zoom],
             false,
-            14.0,
+            14.0 * zoom,
             false,
             color(herdr::FOREGROUND, 1.0),
             o,
@@ -188,9 +289,9 @@ fn paint(s: Scene, o: Point<Pixels>, window: &mut Window, cx: &mut App) {
     for l in &s.labels {
         text(
             &l.text,
-            l.at,
+            sp(l.at),
             l.below,
-            13.0,
+            13.0 * zoom,
             l.bold,
             color(if l.error { herdr::RED } else { herdr::YELLOW }, l.alpha),
             o,
@@ -297,6 +398,7 @@ impl Render for Viz {
         window.request_animation_frame(); // labels fade and time moves every frame
 
         let (graph, timeline) = (self.graph.clone(), self.timeline.clone());
+        let (zoom, pan) = (self.zoom, self.pan);
         let p = &self.player;
         let status = if p.mode == Mode::Live {
             "LIVE".to_string()
@@ -323,7 +425,7 @@ impl Render for Viz {
                             |_, _, _| {},
                             move |b, _, window, cx| {
                                 graph.set(b);
-                                paint(scene, b.origin, window, cx)
+                                paint(scene, b.origin, zoom, pan, window, cx)
                             },
                         )
                         .size_full(),
@@ -331,9 +433,23 @@ impl Render for Viz {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseDownEvent, _, _| {
-                            this.drag = this.state.hit(this.at(ev.position))
+                            let p = this.at(ev.position);
+                            this.drag = None;
+                            this.group_drag = None;
+                            this.group_resize = None;
+                            if let Some(hit) = this.state.hit(p) {
+                                this.drag = Some(hit);
+                            } else if let Some((i, resize)) = this.state.group_hit(p) {
+                                if resize {
+                                    this.group_resize = Some(i);
+                                } else {
+                                    let [x, y, ..] = this.state.groups()[i].rect;
+                                    this.group_drag = Some((i, [p[0] - x, p[1] - y]));
+                                }
+                            }
                         }),
-                    ),
+                    )
+                    .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, _| this.scroll(ev))),
             )
             .child(
                 div()
@@ -388,16 +504,23 @@ impl Render for Viz {
                     )
                     .child(
                         div()
-                            .w(px(220.))
+                            .w(px(280.))
                             .text_color(rgb(if p.mode == Mode::Live { herdr::YELLOW } else { herdr::DIM }))
-                            .child(format!("{} UTC  {status}", clock(t))),
+                            .child(format!("{} UTC  {status}  {:.0}%", clock(t), zoom * 100.0)),
                     ),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
                 if this.scrub {
                     this.scrub_to(ev.position);
+                    return;
+                }
+                let p = this.at(ev.position);
+                if let Some(i) = this.group_resize {
+                    let [x, y, ..] = this.state.groups()[i].rect;
+                    this.state.resize_group(i, [p[0] - x, p[1] - y]);
+                } else if let Some((i, grab)) = this.group_drag {
+                    this.state.place_group(i, [p[0] - grab[0], p[1] - grab[1]]);
                 } else if let Some((app, grab)) = &this.drag {
-                    let p = this.at(ev.position);
                     this.state.place(app, [p[0] - grab[0], p[1] - grab[1]]);
                 }
             }))
@@ -405,7 +528,10 @@ impl Render for Viz {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, _| {
                     this.scrub = false;
-                    if this.drag.take().is_some()
+                    let moved = this.drag.take().is_some()
+                        | this.group_drag.take().is_some()
+                        | this.group_resize.take().is_some();
+                    if moved
                         && let Err(e) = this.state.save()
                     {
                         eprintln!("saving layout: {e:#}");
@@ -442,6 +568,10 @@ fn main() -> anyhow::Result<()> {
                     player: Player::default(),
                     last_frame: Instant::now(),
                     drag: None,
+                    group_drag: None,
+                    group_resize: None,
+                    pan: [0.0, 0.0],
+                    zoom: 1.0,
                     scrub: false,
                     graph: Rc::new(Cell::new(b)),
                     timeline: Default::default(),
@@ -454,4 +584,26 @@ fn main() -> anyhow::Result<()> {
         cx.activate(true);
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_keeps_the_point_under_the_cursor() {
+        let (pan, zoom, cursor) = ([10.0, 20.0], 1.0, [100.0, 80.0]);
+        let before = scene_at(cursor, pan, zoom);
+        let (pan, zoom) = zoomed(pan, zoom, 2.0, cursor);
+        let after = scene_at(cursor, pan, zoom);
+        assert!((before[0] - after[0]).abs() < 1e-5 && (before[1] - after[1]).abs() < 1e-5);
+        assert_eq!(zoom, 2.0);
+    }
+
+    #[test]
+    fn zoom_is_clamped_and_reset_is_identity() {
+        assert_eq!(zoomed([0.0, 0.0], 1.0, 100.0, [0.0, 0.0]).1, 4.0);
+        assert_eq!(zoomed([0.0, 0.0], 1.0, 0.001, [0.0, 0.0]).1, 0.25);
+        assert_eq!(scene_at([40.0, 20.0], [0.0, 0.0], 1.0), [40.0, 20.0]);
+    }
 }
