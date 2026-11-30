@@ -23,8 +23,9 @@ log sources ──lines──▶ rules ──Event──▶ State ──Scene─
   container watches only containers a rule selects. Every live run records the raw lines to
   `recordings/<name>-<unix secs>.tsv` (`<unix ms>\t<pod>\t<container>[@<box>]\t<line>`).
 - **Replay**: `cargo run -- recordings/<file>.tsv rules/<demo>.yaml` loads a recording instead of live
-  sources, shifted so its last line is now: scrub or play it as history, e.g. to try new rules without
-  the cluster.
+  sources, shifted so its last line is now, and opens paused at the first line: scrub or play it as
+  history, e.g. to try new rules without the cluster. Timeline marks are coalesced into columns so a
+  long recording cannot stall the first frame.
 - **Groups**: labelled transparent rectangles from `<rules>.groups.json` (auto-created per source when
   the file is missing). Drag the body to move one, drag the bottom-right handle to resize it; both are
   saved with the box layout.

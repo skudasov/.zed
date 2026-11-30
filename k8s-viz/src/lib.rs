@@ -186,7 +186,13 @@ pub struct LogLine {
 
 pub type Pt = [f32; 2];
 
-pub const POD_SIZE: Pt = [140.0, 50.0];
+pub const POD_HEIGHT: f32 = 50.0;
+pub const POD_MIN_WIDTH: f32 = 80.0;
+/// Node box size for its label. The UI font is monospace; 8.5px per character plus padding keeps
+/// long names like `state-management-service` inside their rectangle and lets short names shrink.
+pub fn pod_size(name: &str) -> Pt {
+    [(name.chars().count() as f32 * 8.5 + 24.0).max(POD_MIN_WIDTH), POD_HEIGHT]
+}
 pub const GROUP_HANDLE: f32 = 14.0;
 const GROUP_MIN: Pt = [160.0, 90.0];
 const BUBBLE_TTL_MS: u64 = 3000;
@@ -328,8 +334,8 @@ impl State {
     pub fn hit(&self, p: Pt) -> Option<(String, Pt)> {
         self.placed.iter().rev().find_map(|(c, a)| {
             let d = [p[0] - c[0], p[1] - c[1]];
-            (d[0].abs() <= POD_SIZE[0] / 2.0 && d[1].abs() <= POD_SIZE[1] / 2.0)
-                .then(|| (a.clone(), d))
+            let [w, h] = pod_size(a);
+            (d[0].abs() <= w / 2.0 && d[1].abs() <= h / 2.0).then(|| (a.clone(), d))
         })
     }
 
@@ -409,7 +415,8 @@ impl State {
         let end = self.events.partition_point(|(t, _)| *t <= now);
         let start = self.events.partition_point(|(t, _)| *t + BUBBLE_TTL_MS <= now);
         let bubbles = &self.events[start..end];
-        let radius = (w.min(h) / 2.0 - POD_SIZE[0]).max(50.0);
+        let max_w = self.apps.iter().map(|a| pod_size(a)[0]).fold(POD_MIN_WIDTH, f32::max);
+        let radius = (w.min(h) / 2.0 - max_w).max(50.0);
         let n = self.apps.len().max(1) as f32;
         let pos = |a: &str| {
             if let Some(p) = self.pinned.get(a) {
@@ -429,12 +436,16 @@ impl State {
             let active = bubbles.iter().any(|(_, ev)| &ev.from == a && ev.to.as_ref() == Some(b));
             let (pa, pb) = (pos(a), pos(b));
             let d = dir(pa, pb);
-            // distance from box center to its border along d, so arrows start/end at the edge
-            let pad = (POD_SIZE[0] / 2.0 / d[0].abs()).min(POD_SIZE[1] / 2.0 / d[1].abs()) + 4.0;
+            // distance from each box center to its border along d, so arrows start/end at the edge
+            let pad = |name: &str| {
+                let [bw, bh] = pod_size(name);
+                (bw / 2.0 / d[0].abs()).min(bh / 2.0 / d[1].abs()) + 4.0
+            };
+            let (pa_pad, pb_pad) = (pad(a), pad(b));
             let o = self.side(a, b, d);
             s.arrows.push((
-                [pa[0] + d[0] * pad + o[0], pa[1] + d[1] * pad + o[1]],
-                [pb[0] - d[0] * pad + o[0], pb[1] - d[1] * pad + o[1]],
+                [pa[0] + d[0] * pa_pad + o[0], pa[1] + d[1] * pa_pad + o[1]],
+                [pb[0] - d[0] * pb_pad + o[0], pb[1] - d[1] * pb_pad + o[1]],
                 active,
                 *dotted,
             ));
@@ -471,7 +482,7 @@ impl State {
                         below,
                     )
                 }
-                None => ([p[0], p[1] + POD_SIZE[1] / 2.0 + 4.0 + lane * LABEL_LINE], true),
+                None => ([p[0], p[1] + POD_HEIGHT / 2.0 + 4.0 + lane * LABEL_LINE], true),
             };
             s.labels.push(Label {
                 at,
@@ -499,7 +510,7 @@ fn dir(p: Pt, q: Pt) -> Pt {
 ///   agents:<context-pattern>          (one cell-N box per matching context)
 /// The returned state remembers box positions in `<rules file>.layout.json` and groups in
 /// `<rules file>.groups.json`.
-pub fn start() -> anyhow::Result<(mpsc::Receiver<Msg>, State)> {
+pub fn start() -> anyhow::Result<(mpsc::Receiver<Msg>, State, Option<u64>)> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut preset = None;
     let mut positional = vec![];
@@ -523,8 +534,8 @@ pub fn start() -> anyhow::Result<(mpsc::Receiver<Msg>, State)> {
     {
         let state = State::load(PathBuf::from(&rules_path).with_extension("layout.json"), rules)?;
         let (tx, rx) = mpsc::channel();
-        replay(&std::fs::read_to_string(base)?, record::now_ms(), &tx)?;
-        return Ok((rx, state));
+        let first = replay(&std::fs::read_to_string(base)?, record::now_ms(), &tx)?;
+        return Ok((rx, state, first));
     }
     let sources = match base {
         Some(base) => vec![parse_source(&base)?],
@@ -590,7 +601,7 @@ pub fn start() -> anyhow::Result<(mpsc::Receiver<Msg>, State)> {
             }
         });
     }
-    Ok((rx, state))
+    Ok((rx, state, None))
 }
 
 fn sanitize(s: &str) -> String {
@@ -602,7 +613,8 @@ fn sanitize(s: &str) -> String {
 /// Sends every row of a recording at once, shifted so its last line happened at `now`: the whole
 /// recording is history to scrub or play, and the app runs as it does live. A renamed box is
 /// recorded as `<container>@<box>` in the container column; old rows have just `<container>`.
-fn replay(tsv: &str, now: u64, tx: &mpsc::Sender<Msg>) -> anyhow::Result<()> {
+/// Returns the shifted timestamp of the first row, so replay can open at the start.
+fn replay(tsv: &str, now: u64, tx: &mpsc::Sender<Msg>) -> anyhow::Result<Option<u64>> {
     let mut rows = vec![];
     for (n, row) in tsv.lines().enumerate() {
         let mut f = row.splitn(4, '\t');
@@ -617,6 +629,7 @@ fn replay(tsv: &str, now: u64, tx: &mpsc::Sender<Msg>) -> anyhow::Result<()> {
         let (container, app) = name.split_once('@').unwrap_or((name, name));
         rows.push((ts, pod, container, app, line));
     }
+    let first = rows.iter().map(|r| r.0).min();
     let shift = now.saturating_sub(rows.iter().map(|r| r.0).max().unwrap_or(now));
     for (ts, pod, container, app, line) in rows {
         tx.send(Msg::Line {
@@ -627,7 +640,7 @@ fn replay(tsv: &str, now: u64, tx: &mpsc::Sender<Msg>) -> anyhow::Result<()> {
             line: line.into(),
         })?;
     }
-    Ok(())
+    Ok(first.map(|ts| ts + shift))
 }
 
 /// One log stream per container a rule selects, named by the container. A source may limit the
@@ -749,7 +762,7 @@ mod tests {
         s.apply(Msg::Container("a".into()));
         let c = s.scene(800.0, 600.0, 0).boxes[0].0;
         assert_eq!(s.hit([c[0] + 10.0, c[1]]), Some(("a".into(), [10.0, 0.0])));
-        assert_eq!(s.hit([c[0] + POD_SIZE[0], c[1]]), None);
+        assert_eq!(s.hit([c[0] + pod_size("a")[0], c[1]]), None);
         s.place("a", [100.0, 50.0]);
         s.save().unwrap();
         let mut s2 = State::load(path.clone(), Default::default()).unwrap();
@@ -816,7 +829,8 @@ mod tests {
     #[test]
     fn replay_ends_at_now() {
         let (tx, rx) = mpsc::channel();
-        replay("1000\tp1\ta\tfirst\n3000\tp2\tb\tsecond\twith tab\n", 10_000, &tx).unwrap();
+        let first = replay("1000\tp1\ta\tfirst\n3000\tp2\tb\tsecond\twith tab\n", 10_000, &tx).unwrap();
+        assert_eq!(first, Some(8000), "replay returns the first shifted timestamp");
         let got: Vec<_> = rx.try_iter().map(|m| match m {
             Msg::Line { ts, app, line, .. } => (ts, app, line),
             Msg::Container(_) => unreachable!(),

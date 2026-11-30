@@ -6,7 +6,7 @@ use gpui::{
 };
 use k8s_viz::player::{Mode, Player};
 use k8s_viz::record::now_ms;
-use k8s_viz::{GROUP_HANDLE, Msg, POD_SIZE, Pt, Scene, State};
+use k8s_viz::{GROUP_HANDLE, Msg, Pt, Scene, State, pod_size};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -228,7 +228,7 @@ fn paint(s: Scene, o: Point<Pixels>, zoom: f32, pan: Pt, window: &mut Window, cx
             &g.name,
             [sx + sw / 2.0, sy + 8.0 * zoom],
             true,
-            12.0 * zoom,
+            14.0 * zoom,
             true,
             color(herdr::FOREGROUND, 0.75),
             o,
@@ -260,13 +260,14 @@ fn paint(s: Scene, o: Point<Pixels>, zoom: f32, pan: Pt, window: &mut Window, cx
     }
     for (c, name) in &s.boxes {
         let [sx, sy] = sp(*c);
+        let [bw, bh] = pod_size(name);
         let origin = o + point(
-            px(sx - POD_SIZE[0] / 2.0 * zoom),
-            px(sy - POD_SIZE[1] / 2.0 * zoom),
+            px(sx - bw / 2.0 * zoom),
+            px(sy - bh / 2.0 * zoom),
         );
         let bounds = Bounds {
             origin,
-            size: size(px(POD_SIZE[0] * zoom), px(POD_SIZE[1] * zoom)),
+            size: size(px(bw * zoom), px(bh * zoom)),
         };
         window.paint_quad(quad(
             bounds,
@@ -303,6 +304,29 @@ fn paint(s: Scene, o: Point<Pixels>, zoom: f32, pan: Pt, window: &mut Window, cx
     }
 }
 
+/// At most one timeline mark per this many columns; a recording with tens of thousands of events
+/// must not turn the first frame into tens of thousands of paths.
+const TIMELINE_BUCKETS: usize = 400;
+
+/// Coalesce events into timeline columns, keeping the error flag. Without this, replaying a long
+/// recording draws one path per event before the window can paint.
+fn bucket_marks(events: impl Iterator<Item = (u64, bool)>, span: (u64, u64)) -> Vec<(f32, bool)> {
+    let (start, end) = span;
+    let width = end.saturating_sub(start).max(1) as f64;
+    let mut cols = [(false, false); TIMELINE_BUCKETS];
+    for (ts, error) in events {
+        let f = (ts.saturating_sub(start) as f64 / width).clamp(0.0, 1.0);
+        let i = ((f * (TIMELINE_BUCKETS - 1) as f64) as usize).min(TIMELINE_BUCKETS - 1);
+        cols[i] = (true, cols[i].1 || error);
+    }
+    cols.iter()
+        .enumerate()
+        .filter_map(|(i, &(seen, error))| {
+            seen.then_some((i as f32 / (TIMELINE_BUCKETS - 1) as f32, error))
+        })
+        .collect()
+}
+
 /// Track with a mark per event (red for errors) and a knob at `cursor`, all as 0..=1 fractions.
 fn paint_timeline(b: Bounds<Pixels>, marks: &[(f32, bool)], cursor: f32, window: &mut Window) {
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
@@ -315,13 +339,21 @@ fn paint_timeline(b: Bounds<Pixels>, marks: &[(f32, bool)], cursor: f32, window:
         0.0,
         window,
     );
+    // One path per colour, not one per mark: replaying a long recording must not create thousands
+    // of paint primitives on the first frame.
+    let mut normal = PathBuilder::stroke(px(1.0));
+    let mut errors = PathBuilder::stroke(px(1.0));
     for &(f, err) in marks {
-        let c = if err {
-            color(herdr::RED, 1.0)
-        } else {
-            color(herdr::YELLOW, 0.5)
-        };
-        line(&[[f * w, h * 0.25], [f * w, h * 0.75]], o, c, 1.0, 0.0, window);
+        let path = if err { &mut errors } else { &mut normal };
+        let x = f * w;
+        path.move_to(o + point(px(x), px(h * 0.25)));
+        path.line_to(o + point(px(x), px(h * 0.75)));
+    }
+    if let Ok(p) = normal.build() {
+        window.paint_path(p, color(herdr::YELLOW, 0.5));
+    }
+    if let Ok(p) = errors.build() {
+        window.paint_path(p, color(herdr::RED, 1.0));
     }
     let x = cursor * w;
     let knob = Bounds {
@@ -373,11 +405,7 @@ impl Render for Viz {
         let g = self.graph.get().size;
         let scene = self.state.scene(f32::from(g.width), f32::from(g.height), t);
         let frac = |ts: u64| (ts - span.0) as f32 / (span.1 - span.0).max(1) as f32;
-        let marks: Vec<(f32, bool)> = self
-            .state
-            .event_marks()
-            .map(|(ts, e)| (frac(ts), e))
-            .collect();
+        let marks = bucket_marks(self.state.event_marks(), span);
         let cursor = frac(t);
         let log: Vec<_> = self
             .state
@@ -554,13 +582,15 @@ impl Render for Viz {
 }
 
 fn main() -> anyhow::Result<()> {
-    let (rx, state) = k8s_viz::start()?;
+    let (rx, state, replay_at) = k8s_viz::start()?;
     Application::new().run(move |cx| {
         let display = cx.primary_display().map(|d| d.bounds()).unwrap_or_default();
         let opts = WindowOptions {
             focus: true,
-            // opened maximized, so it fills the screen without entering macOS fullscreen
-            window_bounds: Some(WindowBounds::Maximized(display)),
+            // opened at the full display size, so it fills the screen without entering macOS
+            // fullscreen; `Maximized` calls zoom(), which toggles off when macOS restores a
+            // previously zoomed window
+            window_bounds: Some(WindowBounds::Windowed(display)),
             // transparent titlebar: the canvas color runs under the traffic lights, like Herdr's own window
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some("k8s-viz".into()),
@@ -580,7 +610,7 @@ fn main() -> anyhow::Result<()> {
                 Viz {
                     rx,
                     state,
-                    player: Player::default(),
+                    player: replay_at.map_or_else(Player::default, Player::at),
                     last_frame: Instant::now(),
                     drag: None,
                     group_drag: None,
@@ -621,5 +651,14 @@ mod tests {
         assert_eq!(zoomed([0.0, 0.0], 1.0, 100.0, [0.0, 0.0]).1, 4.0);
         assert_eq!(zoomed([0.0, 0.0], 1.0, 0.001, [0.0, 0.0]).1, 0.25);
         assert_eq!(scene_at([40.0, 20.0], [0.0, 0.0], 1.0), [40.0, 20.0]);
+    }
+
+    #[test]
+    fn timeline_marks_are_bucketed() {
+        let marks = bucket_marks([(1000, false), (1001, true), (2000, false)].into_iter(), (1000, 2000));
+        assert_eq!(marks, [(0.0, true), (1.0, false)], "nearby events share a column and keep the error");
+        let marks = bucket_marks((0..100_000).map(|i| (i, i == 50_000)), (0, 100_000));
+        assert!(marks.len() <= TIMELINE_BUCKETS);
+        assert!(marks.iter().any(|(_, error)| *error), "an error is not lost");
     }
 }

@@ -21,6 +21,11 @@ impl Default for Player {
 }
 
 impl Player {
+    /// Stopped at `t`; replay uses this to open on the first recorded line instead of the end.
+    pub fn at(t: u64) -> Self {
+        Player { cursor: t as f64, mode: Mode::Stopped, span: (0, 0) }
+    }
+
     /// Advances by `dt_ms` of real time. `span` is first line .. now.
     pub fn tick(&mut self, dt_ms: f64, span: (u64, u64)) {
         self.span = span;
@@ -63,6 +68,12 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_opens_stopped_at_the_first_line() {
+        let p = Player::at(1234);
+        assert_eq!((p.now(), p.mode), (1234, Mode::Stopped));
+    }
 
     #[test]
     fn follows_live_until_stopped_then_plays_back_and_catches_up() {
