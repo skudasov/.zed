@@ -6,7 +6,7 @@ use gpui::{
 };
 use k8s_viz::player::{Mode, Player};
 use k8s_viz::record::now_ms;
-use k8s_viz::{GROUP_HANDLE, Msg, CONTAINER_TEXT_SIZE, Pt, Scene, State, pod_size};
+use k8s_viz::{GROUP_HANDLE, Msg, CONTAINER_TEXT_SIZE, Pt, Scene, State, container_size};
 use regex::Regex;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -346,7 +346,7 @@ fn paint(s: Scene, o: Point<Pixels>, zoom: f32, pan: Pt, window: &mut Window, cx
     }
     for (c, name) in &s.boxes {
         let [sx, sy] = sp(*c);
-        let [bw, bh] = pod_size(name);
+        let [bw, bh] = container_size(name);
         let origin = o + point(
             px(sx - bw / 2.0 * zoom),
             px(sy - bh / 2.0 * zoom),

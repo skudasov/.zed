@@ -27,8 +27,10 @@ log sources ──lines──▶ rules ──Event──▶ State ──Scene─
   history, e.g. to try new rules without the cluster. Timeline marks are coalesced into columns so a
   long recording cannot stall the first frame.
 - **Groups**: labelled transparent rectangles from `groups:` in the rules file (auto-created per
-  source when missing). Drag the body to move one, drag the bottom-right handle to resize it; both
-  are saved, with box positions and the camera, in the rules file's managed settings block.
+  source when missing). A group needs only `name:`; `rect:` may be omitted, `[]`, `[x, y]`, or
+  `[x, y, w, h]` — the first three get a movable 420x300 area at the origin. Drag the body to move
+  one, drag the bottom-right handle to resize it; both are saved, with box positions and the camera,
+  in the rules file's managed settings block.
 - **Timeline**: the app keeps the whole session in memory in time order, so the picture at any moment can be
   redrawn. Bottom bar: one ▶/■ play/stop button and a slider with a mark per event (red = error).
   In live mode it stops/resumes event capture (resume jumps to now); in replay it plays/stops the

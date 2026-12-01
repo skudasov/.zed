@@ -192,7 +192,7 @@ pub const CONTAINER_MIN_WIDTH: f32 = 90.0;
 pub const CONTAINER_TEXT_SIZE: f32 = 18.0;
 /// Node box size for its label. The UI font is monospace; 0.6em per character plus padding keeps
 /// long names like `state-management-service` inside their rectangle and lets short names shrink.
-pub fn pod_size(name: &str) -> Pt {
+pub fn container_size(name: &str) -> Pt {
     let text = name.chars().count() as f32 * CONTAINER_TEXT_SIZE * 0.6;
     [(text + 24.0).max(CONTAINER_MIN_WIDTH), CONTAINER_HEIGHT]
 }
@@ -373,7 +373,7 @@ impl State {
     pub fn hit(&self, p: Pt) -> Option<(String, Pt)> {
         self.placed.iter().rev().find_map(|(c, a)| {
             let d = [p[0] - c[0], p[1] - c[1]];
-            let [w, h] = pod_size(a);
+            let [w, h] = container_size(a);
             (d[0].abs() <= w / 2.0 && d[1].abs() <= h / 2.0).then(|| (a.clone(), d))
         })
     }
@@ -529,7 +529,7 @@ impl State {
         let ttl = self.ttl_ms();
         let start = self.events.partition_point(|(t, _)| *t + ttl <= now);
         let bubbles = &self.events[start..end];
-        let max_w = self.apps.iter().map(|a| pod_size(a)[0]).fold(CONTAINER_MIN_WIDTH, f32::max);
+        let max_w = self.apps.iter().map(|a| container_size(a)[0]).fold(CONTAINER_MIN_WIDTH, f32::max);
         let radius = (w.min(h) / 2.0 - max_w).max(50.0);
         let n = self.apps.len().max(1) as f32;
         let pos = |a: &str| {
@@ -552,7 +552,7 @@ impl State {
             let d = dir(pa, pb);
             // distance from each box center to its border along d, so arrows start/end at the edge
             let pad = |name: &str| {
-                let [bw, bh] = pod_size(name);
+                let [bw, bh] = container_size(name);
                 (bw / 2.0 / d[0].abs()).min(bh / 2.0 / d[1].abs()) + 4.0
             };
             let (pa_pad, pb_pad) = (pad(a), pad(b));
@@ -916,7 +916,7 @@ mod tests {
         s.apply(Msg::Container("a".into()));
         let c = s.scene(800.0, 600.0, 0).boxes[0].0;
         assert_eq!(s.hit([c[0] + 10.0, c[1]]), Some(("a".into(), [10.0, 0.0])));
-        assert_eq!(s.hit([c[0] + pod_size("a")[0], c[1]]), None);
+        assert_eq!(s.hit([c[0] + container_size("a")[0], c[1]]), None);
         s.place("a", [100.0, 50.0]);
         s.save().unwrap();
         let mut s2 = reload(&path);

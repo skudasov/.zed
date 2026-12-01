@@ -11,6 +11,28 @@ pub struct Group {
     pub rect: [f32; 4],
 }
 
+/// Default area for a group written without a full `rect`; the user can drag/resize it afterwards.
+const DEFAULT_GROUP_RECT: [f32; 4] = [0.0, 0.0, 420.0, 300.0];
+
+/// YAML form of a group: `rect` may be omitted, `[]`, `[x, y]`, or `[x, y, w, h]`.
+#[derive(Deserialize)]
+struct GroupSpec {
+    name: String,
+    #[serde(default)]
+    rect: Option<Vec<f32>>,
+}
+
+impl GroupSpec {
+    fn into_group(self) -> Group {
+        let rect = match self.rect.as_deref() {
+            Some([x, y, w, h]) => [*x, *y, *w, *h],
+            Some([x, y]) => [*x, *y, DEFAULT_GROUP_RECT[2], DEFAULT_GROUP_RECT[3]],
+            _ => DEFAULT_GROUP_RECT,
+        };
+        Group { name: self.name, rect }
+    }
+}
+
 /// Camera saved in the rules file, so pan/zoom survive a restart.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct View {
@@ -107,7 +129,7 @@ struct Document {
     layout: HashMap<String, [f32; 2]>,
     /// group rectangles embedded in the rules file
     #[serde(default)]
-    groups: Vec<Group>,
+    groups: Vec<GroupSpec>,
     /// camera embedded in the rules file
     #[serde(default)]
     view: View,
@@ -149,7 +171,7 @@ pub fn parse_with_sources(src: &str) -> Result<Parsed> {
             default: doc.default,
             event_ttl_ms: doc.event_ttl_ms,
             layout: doc.layout,
-            groups: doc.groups,
+            groups: doc.groups.into_iter().map(GroupSpec::into_group).collect(),
             view: doc.view,
             presets: doc.sources.into_presets(),
             rules: compile(doc.rules)?,
@@ -309,6 +331,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(names(&rules), ["fleet-controller", "b", "c", "new"]);
+    }
+
+    #[test]
+    fn groups_without_a_full_rect_get_a_default_area() {
+        let parsed = parse_with_sources(
+            r#"
+groups:
+  - name: empty
+  - name: empty_list
+    rect: []
+  - name: position_only
+    rect: [10, 20]
+  - name: full
+    rect: [1, 2, 3, 4]
+rules: []
+"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.groups[0].rect, [0.0, 0.0, 420.0, 300.0]);
+        assert_eq!(parsed.groups[1].rect, [0.0, 0.0, 420.0, 300.0]);
+        assert_eq!(parsed.groups[2].rect, [10.0, 20.0, 420.0, 300.0]);
+        assert_eq!(parsed.groups[3].rect, [1.0, 2.0, 3.0, 4.0]);
     }
 
     #[test]

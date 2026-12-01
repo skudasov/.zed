@@ -28,36 +28,40 @@
 default: noop-agents
 # How long an event label stays on screen, in milliseconds.
 event_ttl_ms: 150
+# Add a group under `groups:` with just a name (or `rect: [x, y]`) to get a movable default
+# 420x300 area at the origin, e.g. `- name: "Temporal workflows"`.
 # >>> k8s-viz settings
 # Box centers, group rectangles and camera; rewritten on drag/resize/zoom.
 layout:
-  "approval": [713.3801, 413.88654]
-  "bundle-packager": [-206.0282, 588.65436]
-  "cell-1": [1154.2177, -228.37631]
-  "cell-2": [1531.2925, 46.194946]
-  "cell-3": [1132.3016, 306.63916]
-  "cell-4": [1547.2433, 597.10425]
+  "approval": [472.9798, 363.08087]
+  "bundle-packager": [-127.766495, 372.49228]
+  "cell-1": [1047.7186, -223.92807]
+  "cell-2": [1453.187, 13.221322]
+  "cell-3": [1051.4862, 253.97803]
+  "cell-4": [1461.6622, 508.63257]
   "cell-5": [2220.8096, 231.76187]
-  "deployment": [719.7968, 215.79991]
-  "fleet-inventory": [207.64134, -138.16757]
+  "deployment": [696.85736, 130.4386]
+  "fleet-inventory": [205.1267, -137.94785]
   "pipeline": [206.46089, 131.33882]
   "pipeline-service": [-245.67082, 131.97276]
   "sap-service": [210.67738, 599.37476]
-  "state-management-service": [871.31476, -139.48505]
+  "state-management-service": [699.1029, -133.28876]
 groups:
+  - name: "Temporal workers (NopDeploymentWorkflow)"
+    rect: [47.338806, 28.613297, 817.7014, 444.5598]
   - name: "control plane (nop-management)"
-    rect: [-374.64355, -291.24506, 1404.083, 1079.0391]
+    rect: [-382.0655, -295.415, 1326.7102, 959.19836]
   - name: "cell-1"
-    rect: [1042.6221, -293.33884, 585.47675, 267.8525]
+    rect: [966.1621, -292.08395, 565.66016, 221.59996]
   - name: "cell-2"
-    rect: [1042.6067, -7.634735, 589.5839, 252.10933]
+    rect: [967.9242, -56.462852, 568.59534, 222.30692]
   - name: "cell-3"
-    rect: [1042.5955, 254.9278, 593.4916, 276.35834]
+    rect: [969.6024, 177.39362, 569.46594, 241.634]
   - name: "cell-4"
-    rect: [1043.993, 546.17676, 596.40063, 240.30469]
+    rect: [969.56433, 433.6621, 573.42004, 226.18573]
 view:
-  pan: [407.54984, 207.71997]
-  zoom: 0.80000013
+  pan: [447.64972, 261.03003]
+  zoom: 0.8000002
 # <<< k8s-viz settings
 sources:
   k8s-agents:
