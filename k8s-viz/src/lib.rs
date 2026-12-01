@@ -186,12 +186,15 @@ pub struct LogLine {
 
 pub type Pt = [f32; 2];
 
-pub const POD_HEIGHT: f32 = 50.0;
-pub const POD_MIN_WIDTH: f32 = 80.0;
-/// Node box size for its label. The UI font is monospace; 8.5px per character plus padding keeps
+pub const CONTAINER_HEIGHT: f32 = 60.0;
+pub const CONTAINER_MIN_WIDTH: f32 = 90.0;
+/// Service name size; also drives the box width so long names never overflow.
+pub const CONTAINER_TEXT_SIZE: f32 = 18.0;
+/// Node box size for its label. The UI font is monospace; 0.6em per character plus padding keeps
 /// long names like `state-management-service` inside their rectangle and lets short names shrink.
 pub fn pod_size(name: &str) -> Pt {
-    [(name.chars().count() as f32 * 8.5 + 24.0).max(POD_MIN_WIDTH), POD_HEIGHT]
+    let text = name.chars().count() as f32 * CONTAINER_TEXT_SIZE * 0.6;
+    [(text + 24.0).max(CONTAINER_MIN_WIDTH), CONTAINER_HEIGHT]
 }
 pub const GROUP_HANDLE: f32 = 14.0;
 const GROUP_MIN: Pt = [160.0, 90.0];
@@ -526,7 +529,7 @@ impl State {
         let ttl = self.ttl_ms();
         let start = self.events.partition_point(|(t, _)| *t + ttl <= now);
         let bubbles = &self.events[start..end];
-        let max_w = self.apps.iter().map(|a| pod_size(a)[0]).fold(POD_MIN_WIDTH, f32::max);
+        let max_w = self.apps.iter().map(|a| pod_size(a)[0]).fold(CONTAINER_MIN_WIDTH, f32::max);
         let radius = (w.min(h) / 2.0 - max_w).max(50.0);
         let n = self.apps.len().max(1) as f32;
         let pos = |a: &str| {
@@ -593,7 +596,7 @@ impl State {
                         below,
                     )
                 }
-                None => ([p[0], p[1] + POD_HEIGHT / 2.0 + 4.0 + lane * LABEL_LINE], true),
+                None => ([p[0], p[1] + CONTAINER_HEIGHT / 2.0 + 4.0 + lane * LABEL_LINE], true),
             };
             s.labels.push(Label {
                 at,

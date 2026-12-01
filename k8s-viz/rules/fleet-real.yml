@@ -27,7 +27,7 @@
 # Sources are part of this file; a positional namespace overrides them for a single-context run.
 default: noop-agents
 # How long an event label stays on screen, in milliseconds.
-event_ttl_ms: 1500
+event_ttl_ms: 150
 # >>> k8s-viz settings
 # Box centers, group rectangles and camera; rewritten on drag/resize/zoom.
 layout:
@@ -43,7 +43,7 @@ layout:
   "pipeline": [206.46089, 131.33882]
   "pipeline-service": [-245.67082, 131.97276]
   "sap-service": [210.67738, 599.37476]
-  "state-management-service": [904.0785, -165.3444]
+  "state-management-service": [871.31476, -139.48505]
 groups:
   - name: "control plane (nop-management)"
     rect: [-374.64355, -291.24506, 1404.083, 1079.0391]
@@ -56,7 +56,7 @@ groups:
   - name: "cell-4"
     rect: [1043.993, 546.17676, 596.40063, 240.30469]
 view:
-  pan: [409.54984, 207.71996]
+  pan: [407.54984, 207.71997]
   zoom: 0.80000013
 # <<< k8s-viz settings
 sources:

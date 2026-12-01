@@ -30,7 +30,7 @@ log sources ──lines──▶ rules ──Event──▶ State ──Scene─
   source when missing). Drag the body to move one, drag the bottom-right handle to resize it; both
   are saved, with box positions and the camera, in the rules file's managed settings block.
 - **Timeline**: the app keeps the whole session in memory in time order, so the picture at any moment can be
-  redrawn. Bottom bar: one play/stop button and a slider with a mark per event (red = error).
+  redrawn. Bottom bar: one ▶/■ play/stop button and a slider with a mark per event (red = error).
   In live mode it stops/resumes event capture (resume jumps to now); in replay it plays/stops the
   timeline, and play at the end restarts from the first line.
   Keys: j/k step 50ms back/forward, J/K step 1s, space play/stop, End = live, +/- zoom,

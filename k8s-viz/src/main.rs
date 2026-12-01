@@ -6,7 +6,7 @@ use gpui::{
 };
 use k8s_viz::player::{Mode, Player};
 use k8s_viz::record::now_ms;
-use k8s_viz::{GROUP_HANDLE, Msg, Pt, Scene, State, pod_size};
+use k8s_viz::{GROUP_HANDLE, Msg, CONTAINER_TEXT_SIZE, Pt, Scene, State, pod_size};
 use regex::Regex;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -365,9 +365,9 @@ fn paint(s: Scene, o: Point<Pixels>, zoom: f32, pan: Pt, window: &mut Window, cx
         ));
         text(
             name,
-            [sx, sy + 9.0 * zoom],
+            [sx, sy + 10.0 * zoom],
             false,
-            14.0 * zoom,
+            CONTAINER_TEXT_SIZE * zoom,
             false,
             color(herdr::FOREGROUND, 1.0),
             o,
@@ -652,7 +652,7 @@ impl Render for Viz {
                     .border_color(rgb(herdr::BORDER))
                     .child(button(
                         "play",
-                        if playing { "stop" } else { "play" },
+                        if playing { "■" } else { "▶" },
                         cx,
                         |v| v.toggle_play(),
                     ))
