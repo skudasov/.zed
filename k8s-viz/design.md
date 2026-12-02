@@ -37,7 +37,7 @@ log sources ──lines──▶ rules ──Event──▶ State ──Scene─
   In live mode it stops/resumes event capture (resume jumps to now); in replay it plays/stops the
   timeline, and play at the end restarts from the first line.
   Keys: j/k step 50ms back/forward, J/K step 1s, space play/stop, End = live, Cmd+S slower,
-  Cmd+Shift+S faster in 25% steps, +/- zoom,
+  Cmd+Shift+S faster in 10% steps, +/- zoom,
   0 resets the camera. Scroll pans; Cmd/Ctrl-scroll zooms at the pointer. Pan/zoom are saved to the
   rules file's `view:` block and restored on the next run. `/` (or a click on the filter bar) edits a
   regex that hides non-matching log lines; the wheel over the log pane scrolls it. Colors and font

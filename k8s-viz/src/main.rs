@@ -199,9 +199,9 @@ fn scene_at(p: Pt, pan: Pt, zoom: f32) -> Pt {
     [(p[0] - pan[0]) / zoom, (p[1] - pan[1]) / zoom]
 }
 
-/// Playback speed in fixed 25% steps, clamped to 25%..400%.
+/// Playback speed in fixed 10% steps, clamped to 10%..400%.
 fn changed_speed(speed: f32, faster: bool) -> f32 {
-    (speed + if faster { 0.25 } else { -0.25 }).clamp(0.25, 4.0)
+    (speed + if faster { 0.1 } else { -0.1 }).clamp(0.1, 4.0)
 }
 
 /// New pan/zoom that keeps the scene point under `cursor` fixed.
@@ -816,10 +816,11 @@ mod tests {
 
     #[test]
     fn speed_steps_and_clamps() {
-        assert_eq!(changed_speed(1.0, true), 1.25);
-        assert_eq!(changed_speed(1.0, false), 0.75);
-        assert_eq!(changed_speed(0.90, true), 1.15, "absolute 25% step, not multiplicative");
-        assert_eq!(changed_speed(0.25, false), 0.25);
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        assert!(close(changed_speed(1.0, true), 1.1));
+        assert!(close(changed_speed(1.0, false), 0.9));
+        assert!(close(changed_speed(0.95, true), 1.05), "absolute 10% step, not multiplicative");
+        assert_eq!(changed_speed(0.1, false), 0.1);
         assert_eq!(changed_speed(4.0, true), 4.0);
     }
 
