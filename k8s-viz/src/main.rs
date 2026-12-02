@@ -30,6 +30,8 @@ struct Viz {
     /// camera: screen-space offset and scale of the graph
     pan: Pt,
     zoom: f32,
+    /// playback speed multiplier for the timeline (0.25..4)
+    speed: f32,
     /// replay uses a fixed first..last span; live mode follows the wall clock
     replay_span: Option<(u64, u64)>,
     /// Some: incoming events are dropped and the timeline is frozen at this time
@@ -142,6 +144,10 @@ impl Viz {
             return;
         }
         let key = ev.keystroke.key.to_ascii_lowercase();
+        if ev.keystroke.modifiers.platform && key == "s" {
+            self.speed = changed_speed(self.speed, ev.keystroke.modifiers.shift);
+            return;
+        }
         match (key.as_str(), ev.keystroke.modifiers.shift) {
             ("j", false) => self.step(-50.0),
             ("k", false) => self.step(50.0),
@@ -191,6 +197,11 @@ impl Viz {
 /// Screen-relative point -> scene point, for hit-testing.
 fn scene_at(p: Pt, pan: Pt, zoom: f32) -> Pt {
     [(p[0] - pan[0]) / zoom, (p[1] - pan[1]) / zoom]
+}
+
+/// Playback speed in fixed 25% steps, clamped to 25%..400%.
+fn changed_speed(speed: f32, faster: bool) -> f32 {
+    (speed + if faster { 0.25 } else { -0.25 }).clamp(0.25, 4.0)
 }
 
 /// New pan/zoom that keeps the scene point under `cursor` fixed.
@@ -491,7 +502,7 @@ impl Render for Viz {
         };
         if !paused {
             self.player
-                .tick(self.last_frame.elapsed().as_secs_f64() * 1000.0, span);
+                .tick(self.last_frame.elapsed().as_secs_f64() * 1000.0 * self.speed as f64, span);
         }
         self.last_frame = Instant::now();
         let t = if self.replay_span.is_some() {
@@ -658,6 +669,13 @@ impl Render for Viz {
                     ))
                     .child(
                         div()
+                            .w(px(48.))
+                            .text_xs()
+                            .text_color(rgb(herdr::DIM))
+                            .child(format!("{:.0}%", self.speed * 100.0)),
+                    )
+                    .child(
+                        div()
                             .flex_1()
                             .h(px(22.))
                             .child(
@@ -754,6 +772,7 @@ fn main() -> anyhow::Result<()> {
                     group_resize: None,
                     pan,
                     zoom,
+                    speed: 1.0,
                     replay_span,
                     paused_at: None,
                     log_filter: String::new(),
@@ -793,6 +812,15 @@ mod tests {
         assert_eq!(zoomed([0.0, 0.0], 1.0, 100.0, [0.0, 0.0]).1, 4.0);
         assert_eq!(zoomed([0.0, 0.0], 1.0, 0.001, [0.0, 0.0]).1, 0.25);
         assert_eq!(scene_at([40.0, 20.0], [0.0, 0.0], 1.0), [40.0, 20.0]);
+    }
+
+    #[test]
+    fn speed_steps_and_clamps() {
+        assert_eq!(changed_speed(1.0, true), 1.25);
+        assert_eq!(changed_speed(1.0, false), 0.75);
+        assert_eq!(changed_speed(0.90, true), 1.15, "absolute 25% step, not multiplicative");
+        assert_eq!(changed_speed(0.25, false), 0.25);
+        assert_eq!(changed_speed(4.0, true), 4.0);
     }
 
     #[test]
