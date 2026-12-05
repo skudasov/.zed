@@ -158,7 +158,10 @@ harness-configs:
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p ~/.config/opencode
+    # oMLX's key stays in ~/.omlx, never in this repo; empty if oMLX is not installed.
+    omlx_key="$(jq -r '.auth.api_key // empty' ~/.omlx/settings.json 2>/dev/null || true)"
     sed -e "s|__PONYTAIL_VERSION__|{{ponytail_version}}|g" \
+        -e "s|__OMLX_API_KEY__|$omlx_key|g" \
         opencode/opencode.jsonc > ~/.config/opencode/opencode.jsonc
     echo "Installed opencode config to ~/.config/opencode/opencode.jsonc"
     # TUI settings (what /settings edits). Copied whole, so a /settings change

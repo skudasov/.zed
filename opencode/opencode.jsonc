@@ -7,5 +7,20 @@
   "model": "fireworks-ai/accounts/fireworks/models/deepseek-v4p1-flash-1017",
   // Duo reads the paired Claude transcript, outside the project folder.
   "permission": { "external_directory": { "~/.claude/projects/**": "allow" } },
-  "plugins": ["@dietrichgebert/ponytail@__PONYTAIL_VERSION__"]
+  "plugins": ["@dietrichgebert/ponytail@__PONYTAIL_VERSION__"],
+  // Local oMLX server (`omlx start`). Pick it with /models; limits match
+  // sampling.max_context_window / max_tokens in ~/.omlx/settings.json.
+  "provider": {
+    "omlx": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "oMLX",
+      "options": { "baseURL": "http://127.0.0.1:8000/v1", "apiKey": "__OMLX_API_KEY__" },
+      "models": {
+        "Qwen4-35B-A3B-oQ4e-mtp": {
+          "name": "Qwen4 35B A3B (local)",
+          "limit": { "context": 65536, "output": 32768 }
+        }
+      }
+    }
+  }
 }
