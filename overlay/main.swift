@@ -5,9 +5,7 @@ import Carbon.HIToolbox
 struct Band {
     enum Edge { case top, bottom }
     let edge: Edge
-    let offset: CGFloat  // pt from that edge
-    let height: CGFloat
-    var width: CGFloat? = nil // pt from the window's left edge; nil = full width
+    let height: CGFloat // pt from that edge
 }
 
 // What to hide in which app. Add more entries for other windows.
@@ -36,18 +34,15 @@ for (h, pad) in [(1085, 14), (950, 16), (940, 11), (935, 9), (930, 16), (925, 14
 
 let masks = [
     Mask(app: "Herdr", color: NSColor(srgbRed: 0x30 / 255, green: 0x31 / 255, blue: 0x35 / 255, alpha: 1), bands: [
-        Band(edge: .top, offset: 0, height: 38),      // title/tab bar
-        // Bottom bands: pt above the last terminal row (rows are 20pt: footer, separator, prompt, separator, blank, status, spinner).
-        Band(edge: .bottom, offset: 62, height: 57),  // Claude status row + the separator above the prompt (not the spinner line, it scrolls)
-        Band(edge: .bottom, offset: 36, height: 26, width: 24), // the prompt's ❯ (typed text starts at 28pt)
-        Band(edge: .bottom, offset: 0, height: 36),   // separator below the prompt + footer (mode line); grows down to the window edge
+        Band(edge: .top, height: 38),      // title/tab bar
+        Band(edge: .bottom, height: 20),   // footer (mode line), measured from the last terminal row; grows down to the window edge
     ], grid: herdrGrid),
     Mask(app: "Zed", color: NSColor(srgbRed: 0x30 / 255, green: 0x31 / 255, blue: 0x35 / 255, alpha: 1), bands: [
-        Band(edge: .top, offset: 0, height: 35),      // title bar
-        Band(edge: .bottom, offset: 0, height: 28),   // status bar
+        Band(edge: .top, height: 35),      // title bar
+        Band(edge: .bottom, height: 28),   // status bar
     ]),
     Mask(app: "Google Chrome", color: NSColor(srgbRed: 0x30 / 255, green: 0x31 / 255, blue: 0x35 / 255, alpha: 1), bands: [
-        Band(edge: .top, offset: 0, height: 47),      // toolbar (traffic lights, address bar, extensions) + its bottom border
+        Band(edge: .top, height: 47),      // toolbar (traffic lights, address bar, extensions) + its bottom border
     ]),
 ]
 
@@ -57,16 +52,13 @@ let cornerRadius: CGFloat = 12
 let sideMargin: CGFloat = 2 // pt left/right, keeps the target window border visible
 let border: CGFloat = 1 // pt, the window's light edge line; the fill is inset by it so top/bottom edges and corners keep it too
 func bandRect(_ b: Band, in w: CGRect, pad: CGFloat = 0) -> CGRect {
-    // bottom bands sit pad higher; one touching the grid bottom also covers the pad strip below it
-    let shift = b.edge == .top ? 0 : pad
-    let lo = b.edge == .bottom && b.offset == 0 ? 0 : b.offset + shift
-    let hi = b.offset + b.height + shift
-    let y = b.edge == .top ? w.minY + lo : w.maxY - hi
-    return CGRect(x: w.minX + sideMargin, y: y, width: (b.width ?? w.width - sideMargin) - sideMargin, height: hi - lo)
+    // bottom bands are measured from the last grid row, so they also cover the pad strip below it
+    let h = b.height + (b.edge == .top ? 0 : pad)
+    let y = b.edge == .top ? w.minY : w.maxY - h
+    return CGRect(x: w.minX + sideMargin, y: y, width: w.width - 2 * sideMargin, height: h)
 }
-assert(bandRect(Band(edge: .bottom, offset: 0, height: 64), in: CGRect(x: 0, y: 32, width: 1512, height: 950)) == CGRect(x: 2, y: 918, width: 1508, height: 64))
-assert(bandRect(Band(edge: .bottom, offset: 0, height: 36), in: CGRect(x: 0, y: 32, width: 1728, height: 1085), pad: 14) == CGRect(x: 2, y: 1067, width: 1724, height: 50))
-assert(bandRect(Band(edge: .bottom, offset: 36, height: 26), in: CGRect(x: 0, y: 32, width: 1728, height: 1085), pad: 14) == CGRect(x: 2, y: 1041, width: 1724, height: 26))
+assert(bandRect(Band(edge: .bottom, height: 64), in: CGRect(x: 0, y: 32, width: 1512, height: 950)) == CGRect(x: 2, y: 918, width: 1508, height: 64))
+assert(bandRect(Band(edge: .bottom, height: 20), in: CGRect(x: 0, y: 32, width: 1728, height: 1085), pad: 14) == CGRect(x: 2, y: 1083, width: 1724, height: 34))
 
 // Frontmost on-screen normal window of an app: CG bounds + window number.
 // Size check skips the app's small helper windows that are also layer 0 (Chrome's hover cards,

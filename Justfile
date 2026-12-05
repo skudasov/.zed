@@ -28,6 +28,8 @@ overlay:
     PLIST
     pkill -x overlay 2>/dev/null || true # a copy started by hand from the repo
     launchctl bootout gui/$(id -u)/local.window-overlay 2>/dev/null || true
+    # bootout returns before the service is gone; bootstrapping too early fails with "5: Input/output error"
+    for _ in {1..50}; do launchctl print gui/$(id -u)/local.window-overlay >/dev/null 2>&1 || break; sleep 0.1; done
     launchctl bootstrap gui/$(id -u) "$plist"
     echo "window-overlay running (LaunchAgent local.window-overlay); Cmd+\` toggles"
 
